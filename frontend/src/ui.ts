@@ -4,7 +4,7 @@ import type { ApplicationFormValues } from './types';
 // hub. Contrast (accessibility review 2026-11-08): a field's outline 3:1 or more (line-strong), the primary button's
 // white text 6.3:1 on its gradient
 export const FIELD =
-    'rounded-control border border-line-strong bg-field p-2 text-ink focus:border-accent focus:outline-none';
+    'rounded-control border border-line-strong bg-field p-2 text-ink focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent';
 export const INPUT = `${FIELD} w-full`;
 export const BUTTON = 'btn-primary';
 export const BUTTON_SECONDARY =
