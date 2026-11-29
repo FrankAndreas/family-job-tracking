@@ -420,3 +420,21 @@ def test_a_look_that_differs_during_an_outage_keeps_the_person_in(client, family
     family_hub.down = True
     response = me(client, headers)
     assert response.status_code == 200 and response.json()["theme"] == "pastel"
+
+
+def test_a_look_the_kept_login_lags_behind_is_refreshed_once(client, family_hub, monkeypatch):
+    # The people kept here already have the new theme, the login the client keeps (up to a minute, or its grace answer
+    # during an outage) still the old one: one forced refresh can't settle that, so it isn't repeated on every request
+    from dataclasses import replace
+
+    headers = login(client)
+    family_hub.people[ADMIN] = replace(family_hub.people[ADMIN], theme="pastel")
+    with database.SessionLocal() as db:
+        db.query(models.User).filter(models.User.name == ADMIN).one().theme = "pastel"
+        db.commit()
+    calls = []
+    real = hub_client.client.fetch_people
+    monkeypatch.setattr(hub_client.client, "fetch_people", lambda login_: calls.append(1) or real(login_))
+    for _ in range(3):
+        assert me(client, headers).status_code == 200
+    assert len(calls) <= 1
