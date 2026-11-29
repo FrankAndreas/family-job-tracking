@@ -159,7 +159,7 @@ export default function Suggestions() {
                     />
                 </label>
                 {check && check.duplicates.length > 0 && (
-                    <ul className="rounded-lg border border-warning bg-warning/30 p-2 text-sm text-warning">
+                    <ul className="rounded-lg border border-warning bg-warning/30 p-2 text-sm text-ink">
                         {check.duplicates.map((d) => (
                             <li key={`${d.kind}-${d.id}`}>
                                 {d.kind === 'suggestion'

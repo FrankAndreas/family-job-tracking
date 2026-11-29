@@ -123,4 +123,20 @@ test('errors stay until closed', async ({ page }) => {
     await alert.getByRole('button', { name: 'Meldung schliessen' }).click();
     await expect(alert).toHaveText('');
 });
+
+// The duplicate warning under a pasted link: only shown when the check finds one (review 2026-11-29)
+test('a link that was already suggested', async ({ page }) => {
+    await page.route('**/api/suggestions/check', (route) => route.fulfill({ json: {
+        title: null,
+        duplicates: [
+            { kind: 'suggestion', id: 7, date: '2026-10-01', label: 'Werkstatt Beispiel' },
+            { kind: 'application', id: 1, date: '2026-10-20', label: 'Muster Elektro AG' },
+        ],
+    } }));
+    await page.goto('/vorschlaege');
+    await page.getByLabel('Link zur Lehrstelle').fill('https://www.example.org/lehre');
+    await page.getByLabel('Link zur Lehrstelle').blur();
+    await expect(page.getByText(/Schon vorgeschlagen am/)).toBeVisible();
+    await noViolations(page, 'a link that was already suggested');
+});
 });
