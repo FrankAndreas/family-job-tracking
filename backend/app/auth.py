@@ -94,6 +94,14 @@ def _resolve(request: Request, db: Session) -> tuple[models.User, bool]:
         if user is not None and bool(user.is_admin) != (person.role == "PARENT"):
             hub_people.refresh(db, login, force=True)
             db.refresh(user)
+        elif user is not None and user.theme != person.theme:
+            # The look picked in the hub a moment ago (light themes design 2026-11-29). The kept login can also be
+            # older than the people: during an outage the person kept here still answers
+            try:
+                hub_people.refresh(db, login, force=True)
+                db.refresh(user)
+            except hub.HubUnavailable:
+                pass
     except hub.HubUnavailable as error:
         logger.warning("The family hub can't be reached (%s)", error)
         raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "hub_unavailable") from None

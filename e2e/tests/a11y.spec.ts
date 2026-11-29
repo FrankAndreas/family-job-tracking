@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { mockApi } from './api';
+import { LENA, mockApi } from './api';
 
 // Accessibility review 2026-11-08: axe finds nothing on any page or state, so a change that breaks a label, a contrast
 // or a heading fails here
@@ -12,16 +12,20 @@ async function noViolations(page: Page, state: string) {
 }
 
 let unknown: string[];
-test.beforeEach(async ({ page }) => {
-    unknown = await mockApi(page);
-});
 test.afterEach(() => {
     expect(unknown, 'API requests the tests do not answer (tests/api.ts)').toEqual([]);
+});
+
+// Every page in every theme (light themes design 2026-11-29): the person's theme comes with /api/me
+for (const theme of ['aurora', 'light', 'pastel']) test.describe(theme, () => {
+test.beforeEach(async ({ page }) => {
+    unknown = await mockApi(page, { 'GET /api/me': (route) => route.fulfill({ json: { ...LENA, theme } }) });
 });
 
 test('overview', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByText('Muster Elektro AG').first()).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await noViolations(page, 'overview');
     // A tile filters the list; pressed or not is said, not only shown by its border
     const offers = page.getByRole('button', { name: /Zusagen/ });
@@ -118,4 +122,5 @@ test('errors stay until closed', async ({ page }) => {
     await noViolations(page, 'an error message');
     await alert.getByRole('button', { name: 'Meldung schliessen' }).click();
     await expect(alert).toHaveText('');
+});
 });

@@ -41,8 +41,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 const code = errorCode(error);
                 const away = axios.isAxiosError(error) && error.response?.status === 401;
                 setState(code === 'no_access' ? 'no_access' : away ? 'away' : 'hub_unavailable');
-                // Nobody logged in here: the default look
-                applyTheme(null);
+                // Nobody logged in here: the default look. A hub (or NAS) that doesn't answer says nothing about who
+                // is here: the look shown stays (light themes design 2026-11-29)
+                if (code === 'no_access' || away) applyTheme(null);
             }
         };
         void check();
