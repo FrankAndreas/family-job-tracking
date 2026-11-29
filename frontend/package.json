@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "axios": "^1.21.1",
-    "family-hub-theme": "https://github.com/FrankAndreas/family-hub/releases/download/theme-v1.1.0/family-hub-theme-1.1.0.tgz",
+    "family-hub-theme": "https://github.com/FrankAndreas/family-hub/releases/download/theme-v1.1.1/family-hub-theme-1.1.1.tgz",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "react-router-dom": "^7.18.6"
