@@ -481,3 +481,50 @@ def test_a_skipped_forced_refresh_is_tried_again(client, family_hub, monkeypatch
     assert me(client, headers).status_code == 200
     assert skipped
     assert me(client, headers).json()["theme"] == "pastel"
+
+
+def test_two_logins_of_one_person_dont_take_turns(client, family_hub, monkeypatch):
+    # Phone and tablet: the phone's login says the look the people kept here have, the tablet's kept login an older
+    # one. The phone's requests must not make the tablet's force a hub call again each time, not even with the hub down
+    from dataclasses import replace
+
+    from app import auth
+
+    assert me(client, login(client)).json()["theme"] == "aurora"
+    family_hub.people[ADMIN] = replace(family_hub.people[ADMIN], theme="pastel")
+    with database.SessionLocal() as db:
+        db.query(models.User).filter(models.User.name == ADMIN).one().theme = "pastel"
+        db.commit()
+    hub_client.client.forget()
+    real_session = hub_client.client.session
+    real_people = hub_client.client.fetch_people
+    calls = []
+
+    def as_admin(login_):
+        return hub_client.Login(fake_hub.token(ADMIN)) if login_.token == "tablet-tok" else login_
+
+    def session(login_):
+        found = real_session(as_admin(login_))
+        if login_.token == "tablet-tok":
+            found = replace(found, person=replace(found.person, theme="aurora"))
+        return found
+
+    def fetch_people(login_):
+        if login_.token == "tablet-tok":
+            calls.append(1)
+        return real_people(as_admin(login_))
+
+    monkeypatch.setattr(hub_client.client, "session", session)
+    monkeypatch.setattr(hub_client.client, "fetch_people", fetch_people)
+    phone, tablet = bearer(fake_hub.token(ADMIN)), bearer("tablet-tok")
+    for _ in range(6):
+        assert me(client, phone).status_code == 200
+        assert me(client, tablet).status_code == 200
+    assert len(calls) <= 1
+    auth._forced_for.clear()
+    calls.clear()
+    family_hub.down = True
+    for _ in range(6):
+        assert me(client, phone).status_code == 200
+        assert me(client, tablet).status_code == 200
+    assert len(calls) <= 1
