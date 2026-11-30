@@ -7,9 +7,9 @@ python-multipart==0.0.34
 tzdata==2026.6
 
 # Dossier PDF: merging PDFs, and photos (also HEIC from phones) as pages
-pypdf==7.1.1
+pypdf==7.2.0
 Pillow==13.0.0
-pillow-heif==1.8.1
+pillow-heif==1.9.0
 
 # The family hub's client (who is logged in, the app's people), from an exact commit of family-hub: the image has no git
 family-hub-client @ https://github.com/FrankAndreas/family-hub/archive/7a9848864c6fad37f791f8ed0f3d4521c4276936.tar.gz#subdirectory=client
