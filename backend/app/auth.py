@@ -101,12 +101,21 @@ def _resolve(request: Request, db: Session) -> tuple[models.User, bool]:
             # The look picked in the hub a moment ago (light themes design 2026-11-29). The kept login can also be
             # older than the people: during an outage the person kept here still answers. Once per person and login
             # theme: when the login is the older one, another refresh can't settle it (light themes minors)
-            _forced_for[person.id] = person.theme
+            ran = True
             try:
-                hub_people.refresh(db, login, force=True)
-                db.refresh(user)
+                ran = hub_people.refresh(db, login, force=True)
             except hub.HubUnavailable:
                 pass
+            if ran:
+                _forced_for[person.id] = person.theme
+            else:
+                # Skipped, another refresh is running and may have fetched before the change: wait, and force again
+                # at the next request
+                hub_people.wait_for_running(hub.TIMEOUT_SECONDS)
+            db.refresh(user)
+        elif user is not None and user.theme == person.theme:
+            # Settled: a look set back to an earlier one must be forced anew
+            _forced_for.pop(person.id, None)
     except hub.HubUnavailable as error:
         logger.warning("The family hub can't be reached (%s)", error)
         raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "hub_unavailable") from None

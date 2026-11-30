@@ -438,3 +438,46 @@ def test_a_look_the_kept_login_lags_behind_is_refreshed_once(client, family_hub,
     for _ in range(3):
         assert me(client, headers).status_code == 200
     assert len(calls) <= 1
+
+
+def test_a_look_set_back_is_seen_at_once(client, family_hub):
+    # A parent changes the look A to B in the hub: the login the person keeps still says A, one refresh is forced.
+    # When they pick A again themselves, that must be forced anew, not mistaken for the old A
+    from dataclasses import replace
+
+    headers = login(client)
+    assert me(client, headers).json()["theme"] == "aurora"
+    family_hub.people[ADMIN] = replace(family_hub.people[ADMIN], theme="pastel")
+    with database.SessionLocal() as db:
+        db.query(models.User).filter(models.User.name == ADMIN).one().theme = "pastel"
+        db.commit()
+    assert me(client, headers).status_code == 200  # kept login lags: forced once
+    hub_client.client.forget()
+    assert me(client, headers).json()["theme"] == "pastel"  # login and people agree
+    family_hub.people[ADMIN] = replace(family_hub.people[ADMIN], theme="aurora")
+    hub_client.client.forget()
+    assert me(client, headers).json()["theme"] == "aurora"
+
+
+def test_a_skipped_forced_refresh_is_tried_again(client, family_hub, monkeypatch):
+    # Another refresh was running and may have fetched the people from before the change: the skipped, forced one
+    # must not count as done
+    from dataclasses import replace
+
+    headers = login(client)
+    assert me(client, headers).json()["theme"] == "aurora"
+    family_hub.people[ADMIN] = replace(family_hub.people[ADMIN], theme="pastel")
+    hub_client.client.forget()
+    real = hub_people.refresh
+    skipped = []
+
+    def refresh(db, login_, force=False):
+        if force and not skipped:
+            skipped.append(1)
+            return False
+        return real(db, login_, force)
+
+    monkeypatch.setattr(hub_people, "refresh", refresh)
+    assert me(client, headers).status_code == 200
+    assert skipped
+    assert me(client, headers).json()["theme"] == "pastel"
