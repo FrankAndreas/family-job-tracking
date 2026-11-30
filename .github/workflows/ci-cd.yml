@@ -3,6 +3,8 @@ name: CI/CD
 on:
   push:
     branches: [main]
+  # Started by the Dependabot auto-merge (its merge starts no push run)
+  workflow_dispatch:
 
 jobs:
   checks:
