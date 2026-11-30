@@ -438,3 +438,93 @@ def test_a_look_the_kept_login_lags_behind_is_refreshed_once(client, family_hub,
     for _ in range(3):
         assert me(client, headers).status_code == 200
     assert len(calls) <= 1
+
+
+def test_a_look_set_back_is_seen_at_once(client, family_hub):
+    # A parent changes the look A to B in the hub: the login the person keeps still says A, one refresh is forced.
+    # When they pick A again themselves, that must be forced anew, not mistaken for the old A
+    from dataclasses import replace
+
+    headers = login(client)
+    assert me(client, headers).json()["theme"] == "aurora"
+    family_hub.people[ADMIN] = replace(family_hub.people[ADMIN], theme="pastel")
+    with database.SessionLocal() as db:
+        db.query(models.User).filter(models.User.name == ADMIN).one().theme = "pastel"
+        db.commit()
+    assert me(client, headers).status_code == 200  # kept login lags: forced once
+    hub_client.client.forget()
+    assert me(client, headers).json()["theme"] == "pastel"  # login and people agree
+    family_hub.people[ADMIN] = replace(family_hub.people[ADMIN], theme="aurora")
+    hub_client.client.forget()
+    assert me(client, headers).json()["theme"] == "aurora"
+
+
+def test_a_skipped_forced_refresh_is_tried_again(client, family_hub, monkeypatch):
+    # Another refresh was running and may have fetched the people from before the change: the skipped, forced one
+    # must not count as done
+    from dataclasses import replace
+
+    headers = login(client)
+    assert me(client, headers).json()["theme"] == "aurora"
+    family_hub.people[ADMIN] = replace(family_hub.people[ADMIN], theme="pastel")
+    hub_client.client.forget()
+    real = hub_people.refresh
+    skipped = []
+
+    def refresh(db, login_, force=False):
+        if force and not skipped:
+            skipped.append(1)
+            return False
+        return real(db, login_, force)
+
+    monkeypatch.setattr(hub_people, "refresh", refresh)
+    assert me(client, headers).status_code == 200
+    assert skipped
+    assert me(client, headers).json()["theme"] == "pastel"
+
+
+def test_two_logins_of_one_person_dont_take_turns(client, family_hub, monkeypatch):
+    # Phone and tablet: the phone's login says the look the people kept here have, the tablet's kept login an older
+    # one. The phone's requests must not make the tablet's force a hub call again each time, not even with the hub down
+    from dataclasses import replace
+
+    from app import auth
+
+    assert me(client, login(client)).json()["theme"] == "aurora"
+    family_hub.people[ADMIN] = replace(family_hub.people[ADMIN], theme="pastel")
+    with database.SessionLocal() as db:
+        db.query(models.User).filter(models.User.name == ADMIN).one().theme = "pastel"
+        db.commit()
+    hub_client.client.forget()
+    real_session = hub_client.client.session
+    real_people = hub_client.client.fetch_people
+    calls = []
+
+    def as_admin(login_):
+        return hub_client.Login(fake_hub.token(ADMIN)) if login_.token == "tablet-tok" else login_
+
+    def session(login_):
+        found = real_session(as_admin(login_))
+        if login_.token == "tablet-tok":
+            found = replace(found, person=replace(found.person, theme="aurora"))
+        return found
+
+    def fetch_people(login_):
+        if login_.token == "tablet-tok":
+            calls.append(1)
+        return real_people(as_admin(login_))
+
+    monkeypatch.setattr(hub_client.client, "session", session)
+    monkeypatch.setattr(hub_client.client, "fetch_people", fetch_people)
+    phone, tablet = bearer(fake_hub.token(ADMIN)), bearer("tablet-tok")
+    for _ in range(6):
+        assert me(client, phone).status_code == 200
+        assert me(client, tablet).status_code == 200
+    assert len(calls) <= 1
+    auth._forced_for.clear()
+    calls.clear()
+    family_hub.down = True
+    for _ in range(6):
+        assert me(client, phone).status_code == 200
+        assert me(client, tablet).status_code == 200
+    assert len(calls) <= 1
