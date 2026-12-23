@@ -47,7 +47,7 @@ func TestServeListensOn8000OrTheGivenPort(t *testing.T) {
 	}
 }
 
-// environment points the commands at a database of this test's own, in a folder that isn't there yet; every other
+// environment points the commands at a database of this test's own, not there yet, in its data folder; every other
 // setting is unset.
 func environment(t *testing.T) (url string) {
 	t.Helper()
@@ -55,7 +55,11 @@ func environment(t *testing.T) (url string) {
 		"HUB_URL", "HUB_PUBLIC_URL", "HUB_APP_KEY"} {
 		t.Setenv(name, "")
 	}
-	url = "sqlite:///" + filepath.Join(t.TempDir(), "new", "jobs.db")
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	url = "sqlite:///" + filepath.Join(dir, "jobs.db")
 	t.Setenv("DATABASE_URL", url)
 	return url
 }
@@ -120,9 +124,7 @@ func TestImportingTheAppTouchesNoDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	api.New(api.Deps{Settings: settings})
-	if _, err := os.Stat(filepath.Dir(strings.TrimPrefix(url, "sqlite:///"))); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the database's folder: %v, want it not to exist", err)
-	}
+	wantUntouched(t, url)
 }
 
 // wantUntouched: the start never reached the database.

@@ -40,15 +40,16 @@ func TestStartUpTwice(t *testing.T) {
 	}
 }
 
-func TestSqliteFolderIsCreated(t *testing.T) {
+// As in Python, the folder must be there: a mistyped path must not start an empty app.
+func TestAMissingFolderIsAnError(t *testing.T) {
 	dir := t.TempDir()
 	conn, err := db.Open("sqlite:///" + filepath.Join(dir, "new", "folder", "jobs.db"))
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		conn.Close()
+		t.Error("Open worked without the folder")
 	}
-	conn.Close()
-	if info, err := os.Stat(filepath.Join(dir, "new", "folder")); err != nil || !info.IsDir() {
-		t.Errorf("the folder: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "new")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder was made: %v", err)
 	}
 	// In memory, or not SQLite: nothing is created (and this backend takes neither)
 	t.Chdir(t.TempDir())

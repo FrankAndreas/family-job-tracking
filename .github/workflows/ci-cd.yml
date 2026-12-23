@@ -18,6 +18,8 @@ jobs:
       contents: read
       packages: write
     strategy:
+      # A failing Go build must not cancel the Python image
+      fail-fast: false
       matrix:
         include:
           # Registry paths must be lowercase; change these if the repository moves
