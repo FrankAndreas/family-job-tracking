@@ -67,9 +67,9 @@ func errNotSQLite(url string) error {
 	return errors.New("DATABASE_URL must be the sqlite:/// URL of a file")
 }
 
-// Setup creates the schema in an empty database and refuses every other one that is not on today's, with an error
-// naming what is wrong; nothing is written to a refused database. Then, as main.py, it makes the settings row if there
-// is none.
+// Setup creates the schema in an empty database and refuses every other one that is not on today's, or whose people were
+// never linked to the hub, with an error naming what is wrong; nothing is written to a refused database. Then, as
+// main.py, it makes the settings row if there is none.
 func Setup(conn *sql.DB) error {
 	var tables int
 	if err := conn.QueryRow(`SELECT count(*) FROM sqlite_master
@@ -82,9 +82,27 @@ func Setup(conn *sql.DB) error {
 		}
 	} else if err := checkSchema(conn); err != nil {
 		return fmt.Errorf("db: %w", err)
+	} else if err := checkLinked(conn); err != nil {
+		return fmt.Errorf("db: %w", err)
 	}
 	if err := q.New(conn).EnsureSettings(context.Background()); err != nil {
 		return fmt.Errorf("db: %w", err)
+	}
+	return nil
+}
+
+// checkLinked refuses a database that has people but none with a hub_id. The Python backend links the people of before
+// the hub by name at the first login; this one doesn't, and its first login would hide them all, with their addresses
+// and reminders. A database without people is a fresh one.
+func checkLinked(conn *sql.DB) error {
+	var unlinked bool
+	if err := conn.QueryRow(`SELECT EXISTS (SELECT 1 FROM users)
+		AND NOT EXISTS (SELECT 1 FROM users WHERE hub_id IS NOT NULL)`).Scan(&unlinked); err != nil {
+		return err
+	}
+	if unlinked {
+		return errors.New("none of the database's people is linked to the family hub: " +
+			"first start the last Python image with it and log in there once")
 	}
 	return nil
 }

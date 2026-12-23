@@ -2,8 +2,10 @@
 package db_test
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,11 +53,11 @@ func exec(t *testing.T, conn *sql.DB, query string, args ...any) {
 	}
 }
 
-// person adds a parent of this name.
+// person adds a parent of this name, linked to the hub.
 func person(t *testing.T, conn *sql.DB, name string) {
 	t.Helper()
-	exec(t, conn, `INSERT INTO users (name, is_admin, wants_reminders, is_active, email_from_hub, created_at)
-		VALUES (?, 1, 0, 1, 0, '2026-10-01 10:00:00.000000')`, name)
+	exec(t, conn, `INSERT INTO users (name, is_admin, wants_reminders, is_active, email_from_hub, created_at, hub_id)
+		SELECT ?, 1, 0, 1, 0, '2026-10-01 10:00:00.000000', COALESCE(MAX(hub_id), 0) + 1 FROM users`, name)
 }
 
 func count(t *testing.T, conn *sql.DB, table string) (n int) {
@@ -278,5 +280,51 @@ func TestStoredLikePython(t *testing.T) {
 	}
 	if v, _ := (stored.Time{Time: at.In(zurich)}).Value(); v != "2026-12-20 07:05:03.000400" {
 		t.Errorf("Value in Zurich = %v, want UTC", v)
+	}
+}
+
+// Go doesn't link the people of before the hub by name (the Python backend does, at the first login): taken as it is,
+// the first login would hide them all, with their addresses and reminders.
+func TestSetupRefusesPeopleNeverLinkedToTheHub(t *testing.T) {
+	const insert = `INSERT INTO users (name, is_admin, email, wants_reminders, is_active, email_from_hub, hub_id,
+		created_at) VALUES (?, 0, 'kind@example.ch', 1, 1, 0, ?, '2026-10-01 10:00:00.000000')`
+	// A database on today's schema with these hub ids, one person each (nil: none), and no settings row yet
+	withPeople := func(t *testing.T, hubIDs ...any) (conn *sql.DB, path string) {
+		t.Helper()
+		dir := t.TempDir()
+		conn, err := db.Open(url(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		if err := db.Setup(conn); err != nil {
+			t.Fatal(err)
+		}
+		exec(t, conn, "DELETE FROM settings")
+		for i, hubID := range hubIDs {
+			exec(t, conn, insert, fmt.Sprintf("Kind %d", i), hubID)
+		}
+		return conn, filepath.Join(dir, "data", "jobs.db")
+	}
+	t.Run("none linked", func(t *testing.T) {
+		conn, path := withPeople(t, nil, nil)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// What to do about it
+		refused(t, conn, "Python", "log in")
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
+			t.Errorf("the refused database changed (%v)", err)
+		}
+	})
+	for name, hubIDs := range map[string][]any{"no people": nil, "one of them linked": {nil, 7, nil}} {
+		t.Run(name, func(t *testing.T) {
+			conn, _ := withPeople(t, hubIDs...)
+			if err := db.Setup(conn); err != nil {
+				t.Fatal(err)
+			}
+			wantSettings(t, conn)
+		})
 	}
 }
