@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/apierr"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/files"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/memtrim"
 )
 
@@ -193,14 +195,35 @@ func readMultipart(r *http.Request, form *uploadForm, fields []string) error {
 	}
 }
 
+// uploadPrefix starts the name of a form's temporary file.
+const uploadPrefix = "family-jobs-upload-"
+
+// RemoveLeftUploads removes the temporary files that a power cut or a kill left: the files of that name directly in the
+// temporary folder. For the start, before a request is answered.
+func RemoveLeftUploads() {
+	entries, err := os.ReadDir(os.TempDir())
+	if err != nil {
+		slog.Warn("Left uploads can't be looked for", "error", err)
+		return
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), uploadPrefix) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(os.TempDir(), entry.Name())); err != nil {
+			slog.Warn("A temporary upload is left", "error", err)
+		}
+	}
+}
+
 // spool writes a part into a temporary file, at most one byte past the limit of an upload. The path is also given with
 // an error, for the caller to remove.
 func spool(part io.Reader) (path string, size int64, err error) {
-	file, err := os.CreateTemp("", "family-jobs-upload-*")
+	file, err := os.CreateTemp("", uploadPrefix+"*")
 	if err != nil {
 		return "", 0, err
 	}
-	size, err = io.Copy(file, io.LimitReader(part, maxUploadBytes+1))
+	size, err = io.Copy(files.Writer(file), io.LimitReader(part, maxUploadBytes+1))
 	return file.Name(), size, errors.Join(err, file.Close())
 }
 

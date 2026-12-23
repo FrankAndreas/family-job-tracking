@@ -82,6 +82,10 @@ func CompanySlug(company string) string { return Slugify(company, true, 40, "fir
 
 func senderSlug(domain string) string { return Slugify(domain, true, 40, "unbekannt") }
 
+// Writer is what an upload's bytes are written to, here and in the temporary file of a form (a variable for the tests,
+// which let the disk fill up).
+var Writer = func(file *os.File) io.Writer { return file }
+
 // Store is the files of the folder Dir.
 type Store struct{ Dir string }
 
@@ -145,7 +149,7 @@ func (s Store) create(folder, base, ext string, r io.Reader) (rel string, size i
 	if err != nil {
 		return "", 0, err
 	}
-	size, err = io.Copy(file, r)
+	size, err = io.Copy(Writer(file), r)
 	if err == nil {
 		err = file.Sync()
 	}

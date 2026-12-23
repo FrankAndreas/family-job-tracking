@@ -61,7 +61,25 @@ func environment(t *testing.T) (url string) {
 	}
 	url = "sqlite:///" + filepath.Join(dir, "jobs.db")
 	t.Setenv("DATABASE_URL", url)
+	// serve removes left uploads from the temporary folder: not from the one other tests write theirs to
+	t.Setenv("TMPDIR", t.TempDir())
 	return url
+}
+
+func TestServeRemovesLeftUploads(t *testing.T) {
+	environment(t)
+	left := filepath.Join(os.TempDir(), "family-jobs-upload-123")
+	if err := os.WriteFile(left, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	if err := serve(stopped, []string{"--port", freePort(t)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Errorf("the left upload is there: %v", err)
+	}
 }
 
 func opened(t *testing.T, url string) *sql.DB {
