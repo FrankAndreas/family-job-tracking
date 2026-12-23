@@ -1,1 +1,5 @@
 # Python tests that have no Go test, one a line: tests/<file>.py::<test> — <why it can't apply>
+tests/test_hub_login.py::test_existing_admin_linked_at_the_switch — linking old rows by name isn't ported (spec "Database")
+tests/test_hub_login.py::test_linking_needs_the_matching_role — linking old rows by name isn't ported (spec "Database")
+tests/test_hub_login.py::test_old_rows_linked_by_name_only_at_the_switch — linking old rows by name isn't ported (spec "Database")
+tests/test_hub_login.py::test_upgrade_of_an_old_database — the upgrade from the PIN days isn't ported (spec "Database")

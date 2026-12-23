@@ -20,8 +20,6 @@ import (
 	"time"
 	_ "time/tzdata" // the family's time zone, also where the system has none
 
-	"github.com/frankandreas/family-hub/go/hub"
-
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/api"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/config"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db"
@@ -77,9 +75,9 @@ func serve(ctx context.Context, args []string) error {
 	if err := db.Setup(conn); err != nil {
 		return err
 	}
-	// The app's key at the hub is "jobs" unless HUB_APP_KEY says otherwise (hub.py)
-	settings.LogSummary(&hub.Client{DefaultAppKey: "jobs"})
-	a := &app{conn: conn, handler: api.New(api.Deps{DB: conn, Settings: settings})}
+	client := api.NewHubClient()
+	settings.LogSummary(client)
+	a := &app{conn: conn, handler: api.New(api.Deps{DB: conn, Settings: settings, Hub: client})}
 	return a.serve(ctx, listener, stopWithin)
 }
 

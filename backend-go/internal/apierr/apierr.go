@@ -119,6 +119,9 @@ func newError(status int, msg string, errs ...error) huma.StatusError {
 		if errors.As(err, &detailer) {
 			d := detailer.ErrorDetail()
 			item.Msg, item.Loc = safeMessage(d.Message), location(d.Location)
+			if rule, ok := strings.CutPrefix(d.Message, valueError); ok && ownRules[rule] {
+				item.Type, item.Msg = "value_error", d.Message
+			}
 		}
 		if strings.HasPrefix(item.Msg, missingPrefix) && strings.HasSuffix(item.Msg, missingSuffix) {
 			// Huma reports the object, and names the property in the text; a 422's loc names the property
@@ -131,6 +134,20 @@ func newError(status int, msg string, errs ...error) huma.StatusError {
 		items = append(items, ValidationItem{Type: "invalid", Loc: []any{"body"}, Msg: msg})
 	}
 	return &Error{Status: status, Detail: items}
+}
+
+// valueError starts the message of one of the app's own rules (schemas.py's validators), as pydantic words it. Only
+// these fixed texts pass: none repeats what was sent.
+const valueError = "Value error, "
+
+var ownRules = map[string]bool{
+	"Firma fehlt": true, "Titel fehlt": true, "Name fehlt": true, "Ungültige E-Mail-Adresse": true,
+	"Der Link muss mit http:// oder https:// beginnen": true,
+}
+
+// Rule is the failure of one of the app's own rules at location ("body.name"), for a field's Resolve.
+func Rule(location, text string) error {
+	return &huma.ErrorDetail{Location: location, Message: valueError + text}
 }
 
 // invalidValue stands for a message that could repeat what was sent or show Go's insides: a decoder's, or an error

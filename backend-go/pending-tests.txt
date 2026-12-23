@@ -1,1 +1,7 @@
 # Python tests whose Go test needs a route of a later task, one a line: tests/<file>.py::<test> — task N
+tests/test_hub_login.py::test_cookie_login_needs_the_header_for_changes — task 3
+tests/test_hub_login.py::test_changes_from_outside_need_the_header — task 3
+tests/test_hub_login.py::test_removed_person_gets_no_reminders — task 8
+tests/test_hub_login.py::test_suggestion_links_only_from_active_people — task 6
+tests/test_hub_login.py::test_missing_address_hint_points_to_the_hub — task 8
+tests/test_hub_login.py::test_changes_from_outside_need_the_header_for_uploads_and_deletes_too — task 7
