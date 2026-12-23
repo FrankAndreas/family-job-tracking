@@ -12,7 +12,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.14'
+          # The exact version the Go backend's tables are made with (below): patch releases can read odd input differently
+          python-version: '3.14.4'
           cache: 'pip'
       - run: pip install -r backend/requirements.txt -r tests/requirements.txt
       # The Go backend's tests compare with tables made from this code (backend-go/internal/*/testdata), and its schema
@@ -47,7 +48,7 @@ jobs:
         run: |
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/src -w /src/backend-go \
             -e HOME=/tmp -e GOCACHE=/tmp/go-build -e GOMODCACHE=/tmp/go-mod -e GOFLAGS=-buildvcs=false \
-            family-jobs-go-dev sh -c 'unformatted=$(gofmt -l .) && { [ -z "$unformatted" ] || { echo "gofmt: $unformatted"; false; }; } && go vet ./... && go test -race ./...'
+            family-jobs-go-dev sh -c 'unformatted=$(gofmt -l .) && { [ -z "$unformatted" ] || { echo "gofmt: $unformatted"; false; }; } && go vet ./... && go test -race -timeout 20m ./...'
       # Each Python test has its Go test, or a line in backend-go/parity-exceptions.txt saying why not
       - name: Every Python test has a Go test
         run: scripts/test-parity.sh
@@ -123,6 +124,40 @@ jobs:
       - run: npm ci
       - run: npm run type-check
       - run: npm test
+
+  # The NAS's update script with real containers of both backends: switching in both directions, undoing a broken
+  # update, recovering from a power cut, keeping the files, a second instance (scripts/test-nas-update.sh, in three parts)
+  nas-update:
+    name: Update script (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/3, 2/3, 3/3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # One case runs the script that is on the NAS today, from the history
+          fetch-depth: 0
+      - name: Check the shell scripts
+        run: shellcheck --severity=warning scripts/nas-update.sh scripts/test-nas-update.sh scripts/deploy-nas.sh
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the Go backend's image
+        uses: docker/build-push-action@v7
+        with:
+          context: backend-go
+          tags: family-jobs-go-nas
+          load: true
+          cache-from: |
+            type=gha,scope=go-nas
+            type=gha,scope=backend-go
+          cache-to: type=gha,mode=max,scope=go-nas
+      - name: Test the update script
+        run: scripts/test-nas-update.sh
+        env:
+          PART: ${{ matrix.part }}
+          GO_IMAGE: family-jobs-go-nas
 
   compose:
     name: Validate docker-compose.yml

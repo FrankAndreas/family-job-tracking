@@ -57,6 +57,30 @@ there.
 
 The design is in `docs/superpowers/specs/2026-10-15-family-job-tracking-design.md`.
 
+### The Go backend
+
+`backend-go/` is the same backend in Go: the same API, database and files, with much less memory. The Python one in
+`backend/` stays the reference; a fix goes into both. Go only runs in Docker (nothing to install):
+
+```bash
+export GO_DIR=backend-go
+scripts/go-dev.sh go test ./...                   # its tests (the first run builds the dev image)
+scripts/go-dev.sh go vet ./...
+scripts/go-dev.sh sqlc generate                   # after changing a query
+scripts/test-parity.sh                            # every Python test has a Go test or a reason
+scripts/proof.sh                                  # compares both backends' images, request by request
+
+mkdir -p data/dev
+docker build -t family-jobs-go backend-go
+docker run --rm -p 127.0.0.1:8000:8000 --user "$(id -u):$(id -g)" -v "$PWD/data/dev:/app/data" \
+  -e DATABASE_URL=sqlite:////app/data/dev.db -e DATA_DIR=/app/data -e HUB_URL=http://<hub address>:8086 family-jobs-go
+```
+
+After changing `scripts/nas-update.sh` or `docker-compose.yml`, run `scripts/test-nas-update.sh`: it switches between
+both backends with real containers, breaks updates, cuts the power, and checks that no data is lost. It takes a while;
+`PART=1/3 PORT=8142`, `PART=2/3 PORT=8152` and `PART=3/3 PORT=8162` can run side by side. To switch the NAS, see
+[README_DOCKER.md](README_DOCKER.md), "Trying the Go backend".
+
 ## Pre-commit checks
 
 `.githooks/pre-commit` runs the fast checks CI runs (lint, types) for the parts a commit touches. `npm install` in `frontend/` enables it; or once per clone: `git config core.hooksPath .githooks`. Skip once with `git commit --no-verify`.

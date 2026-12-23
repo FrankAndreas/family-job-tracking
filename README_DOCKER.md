@@ -256,12 +256,23 @@ app retries every 15 minutes.
 
 ## Automatic updates
 
-`scripts/nas-update.sh` checks for new images and installs them, the same way as in the other family
-apps:
-- it pulls the images
-- if there is a new one, it backs up the database to `db-backups/`, keeps the old images as
-  `:previous` and restarts the app
-- it waits until the backend is healthy, logging to `logs/update.log`
+`scripts/nas-update.sh` checks for new images and installs them. Run nightly by DSM's Task Scheduler, it:
+
+1. backs up the database to `db-backups/` when it changed since the last backup (a consistent copy while the app
+   runs, checked before it counts as a backup; it keeps at least the newest 5 and everything from the last 7 days),
+2. pulls the backend and frontend images; if nothing is new, it only checks that the app is healthy and stops,
+3. keeps the running images tagged as `:previous`, stops the old backend, backs up once more and takes a snapshot
+   of the files,
+4. restarts the app and waits until the backend is healthy and the frontend leads to it,
+5. if it isn't within 5 minutes, [puts the old images, the database and deleted or moved files
+   back](#rolling-back-an-update),
+
+logging to `logs/update.log`. An update that was cut off (a power cut) is finished or undone by the next run. A run
+that had to undo something ends as failed, so the Task Scheduler's mail tells you. A version that was undone isn't
+installed again until another one is published, or you run the script with `--force`.
+
+Before anything is stopped it checks that `compose.yaml` still names the database and the files folder that are in
+use: a slip there would give the app an empty database, or none of its files.
 
 1. Copy `scripts/nas-update.sh` into `/volume1/docker/family-jobs` and make it executable (or let
    `scripts/deploy-nas.sh` upload it):
@@ -274,6 +285,11 @@ apps:
    - daily, a few minutes apart from the other apps' updates (e.g. 04:00)
    - command `bash /volume1/docker/family-jobs/nas-update.sh`
 
+It finds the compose file by its usual names (`compose.yaml`, `docker-compose.yml`, ...) and never changes it or
+`.env`. It also removes dangling (untagged) Docker images to save space, including those of other projects on the NAS.
+`db-backups/` and `logs/` are readable by root only: read the log with `sudo cat logs/update.log`, list the copies with
+`sudo ls db-backups`.
+
 If the images are private, log in to the registry once as root:
 `sudo docker login ghcr.io -u <github-user>` with a token that has `read:packages`.
 
@@ -282,6 +298,214 @@ To deploy right away from your computer:
 cp .deploy.env.example .deploy.env   # once; then set NAS_HOST and NAS_DIR
 scripts/deploy-nas.sh
 ```
+
+Don't update with `docker-compose pull` and `up -d`: that makes no backup and can't go back.
+`sudo docker-compose up -d` on its own is for a changed setting in `.env` or `compose.yaml` (but not for the image's
+name), and never while `db-backups/` has a file starting with `UPDATE-` or `UNDO-`.
+
+### What the backups hold, and the room they take
+
+The database backups (`db-backups/jobs-<time>.sqlite.gz`) don't hold the files in `data/files/`: your Hyper Backup task
+for `data/` must cover them. The script doesn't copy them each night. Only an update of the backend takes a snapshot
+(`db-backups/jobs-<time>.files/`), made of hard links: it takes no room, is only there to undo that update, and goes
+when its backup goes. So:
+
+- a file you delete in the app stays on the disk for about a week longer (in the snapshot);
+- a backup of the NAS that includes `db-backups/` may store the files several times: leave it out, or expect that;
+- where the NAS can't make hard links (`data/` on another volume than the app folder), each snapshot is a **full
+  copy**, and at least five are kept: keep free five times what `data/files` takes (`sudo du -sh data/files`). The log
+  says so when it happens;
+- an update that is undone also copies the files that are newer than the backup, and keeps those copies.
+
+An update also needs room for the new image beside the old one: keep at least 1 GB free where Docker stores images.
+
+### Rolling back an update
+
+**A broken update undoes itself.** `nas-update.sh` puts the old images and the database from just before the update
+back, brings back files the new version had deleted or moved, and the app runs as before. What the new version had left
+is kept in `db-backups/`:
+
+- `undone-<time>.sqlite.gz`: the database as the new version left it,
+- `undone-files-<time>/`: the files that are newer than the backup. The old database doesn't know them, so no page of
+  the app shows them; they also stay in `data/files/`.
+- `undone-before-<time>/`: the files as they were before the update.
+
+Nothing deletes `undone-…` folders and files: delete them yourself once you don't need them.
+
+To get such a file into the app again, copy it out of `db-backups/` (root only) to one of your shares, then upload it
+from your computer: `sudo cp db-backups/undone-files-<time>/<folder>/<name> /volume1/<your share>/` and
+`sudo chmod 644 /volume1/<your share>/<name>`.
+
+**If the log says `THE UNDO STOPPED`** (the copies couldn't be made, e.g. the disk is full, `compose.yaml` names other
+data, or the files folder was replaced by a link): the database is not changed and nothing is lost, but the app is
+stopped. Remove the cause, then run the script again; it finishes the undo. Don't start the app yourself: a healthy app
+that someone has started is left as it is, and nothing is restored.
+
+**If it says `Docker doesn't answer`**, nothing needs doing: the next run finishes.
+
+**If it says `There is a journal beside the database`**: a write was cut off (a power cut). The backend cleans it up
+when it starts, which the script sees to; the next run makes the backup. If it says so night after night, the backend
+doesn't start: look at `sudo docker logs jobs-backend`.
+
+#### If the log says `THE ROLLBACK FAILED TOO`
+
+Also for `an earlier update couldn't be undone`. The message names the backup from just before the update and the
+images from before. Do these steps in this order, and delete nothing else. (For a second instance, use its folder and
+container names.)
+
+1. **Turn off** the nightly task.
+2. Copy the whole app folder:
+   ```bash
+   sudo cp -a /volume1/docker/family-jobs /volume1/docker/family-jobs-copy-$(date +%Y%m%d-%H%M)
+   ```
+3. Give each image named in the message its name back (once for each, with the id and the name from the message):
+   ```bash
+   sudo docker tag ID_FROM_THE_MESSAGE IMAGE_NAME_IN_COMPOSE_YAML
+   ```
+4. Put the database back. The backup is unpacked beside it and replaces it only if it is whole:
+   ```bash
+   cd /volume1/docker/family-jobs
+   sudo docker stop jobs-backend
+   sudo sh -c 'cp -p data/jobs.db data/restored.db &&
+       gunzip -c db-backups/BACKUP_FROM_THE_MESSAGE.sqlite.gz > data/restored.db &&
+       rm -f data/jobs.db-journal data/jobs.db-wal data/jobs.db-shm &&
+       mv data/restored.db data/jobs.db'
+   ```
+5. Start the previous version:
+   ```bash
+   cd /volume1/docker/family-jobs
+   sudo docker-compose up -d
+   sudo docker restart jobs-frontend
+   ```
+6. Check the app, then delete the file that holds the updates back:
+   ```bash
+   cd /volume1/docker/family-jobs
+   sudo rm db-backups/UNDO-FAILED.txt
+   ```
+7. **Turn on** the nightly task again.
+
+## Trying the Go backend
+
+The same app also exists as a Go backend (image `backend-go`), which needs much less memory. It uses the same database,
+the same files and the same `.env`, so you can switch back at any time. Always switch with the update script
+(`scripts/deploy-nas.sh`, or the script on the NAS), never with `docker-compose up`: the script backs up first and goes
+back by itself if the new backend doesn't come up.
+
+Only you can do these steps (they need your GitHub account and the NAS). With a second instance, try one first; the
+other one stays as it is until you do the same there, with its folder and container names.
+
+1. **Make the image public.** After the change is merged and CI is green: GitHub → your profile → **Packages** →
+   `family-job-tracking/backend-go` → **Package settings** → **Change visibility** → **Public**.
+   *You see:* the package says **Public**. (If you keep it private, the NAS needs `sudo docker login ghcr.io`, see
+   [Automatic updates](#automatic-updates).)
+2. **Take a note** of the number of applications on the **Übersicht**, of mails in the **Posteingang** and of documents
+   under **Unterlagen**.
+   *You see:* your note, to compare with in step 7.
+3. **Bring the new update script to the NAS, before anything else.** Untick the nightly task in **Task Scheduler**.
+   Then, with `compose.yaml` on the NAS still unchanged, run on your computer, from an up-to-date `main`:
+   ```sh
+   scripts/deploy-nas.sh
+   ```
+   *You see:* the diff of `nas-update.sh` to confirm, then `Database backup: …` (no such line if nothing was entered
+   since the last backup: that one is current then) and at the end `Up to date` or `Update complete, backend healthy`.
+   If it says `FAILED`, stop here and tick the task again.
+
+   **At once, keep a copy from before Go**, which no nightly run deletes (the other backups are gone after about a
+   week). On the NAS; the app is stopped for the moment of the copy, and the files are hard links that take no room. If
+   `db-backups/before-go-files` exists from an earlier try, rename it first (else the copy goes inside it):
+   ```bash
+   cd /volume1/docker/family-jobs
+   sudo docker stop jobs-backend
+   sudo cp -al data/files db-backups/before-go-files
+   sudo sh -c 'cp "$(ls -1t db-backups/jobs-*.sqlite.gz | head -n1)" db-backups/before-go.sqlite.gz'
+   sudo docker start jobs-backend
+   sudo docker restart jobs-frontend
+   ```
+   *You see:* `sudo ls db-backups` lists `before-go-files` and `before-go.sqlite.gz`, and the app is back. (`cp` says
+   `No such file or directory` for `data/files` if no file was ever uploaded: that is fine.) Delete both when the trial
+   is over.
+4. **Edit `compose.yaml` on the NAS.** The switch is one line, in the `backend:` part:
+   ```yaml
+       image: ghcr.io/frankandreas/family-job-tracking/backend-go:latest
+   ```
+   A `compose.yaml` from before this change also needs these two once (they fit both backends and stay):
+   ```yaml
+       environment:
+         - GOMEMLIMIT=64MiB        # a new line beside the others
+   ```
+   ```yaml
+       healthcheck:
+         test: [ "CMD-SHELL", "family-jobs healthcheck 2>/dev/null || python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/health\")' 2>/dev/null || exit 1" ]
+   ```
+   Keep the indentation of the file. If the backend or the frontend has a `build:` line, delete it. Then, in the app
+   folder on the NAS, run `sudo docker-compose config -q`.
+   *You see:* it prints nothing.
+5. **Switch.** On your computer:
+   ```sh
+   scripts/deploy-nas.sh
+   ```
+   *You see:* `nas-update.sh: unchanged`, `Updating: backend` and at the end `Update complete, backend healthy` (a few
+   minutes). If it says `Up to date`, the file on the NAS wasn't changed. If it says `rolled back`, the Python app runs
+   again with your data: keep the log (`sudo cat logs/update.log`), change the image line back to `…/backend:latest`,
+   do step 6 and stop there.
+6. **Tick the nightly task again**, however step 5 ended; only after `THE ROLLBACK FAILED TOO` do
+   [its own steps](#if-the-log-says-the-rollback-failed-too) first.
+   *You see:* it is ticked in **Task Scheduler**.
+7. **Check the app:**
+   - [ ] log in at home, on a phone and on a computer, and once from outside; *you see:* the numbers of your note
+   - [ ] add an event with a file to an application, and open the file; *you see:* both in the timeline
+   - [ ] send a mail to an application's `+tag` address, and forward one from your mail program; *you see:* each in its
+     timeline or in the **Posteingang** (a refused one bounces: report it)
+   - [ ] **Unterlagen → Dossier als PDF:** build the dossier once and **look through every page**; *you see:* every
+     ticked document, all pages, readable, none blank
+   - [ ] **Einstellungen:** **Test-Erinnerung senden**; *you see:* the mail arrives
+   - [ ] **Einstellungen → Daten exportieren**; *you see:* a ZIP with the CSV files and `files/`, which opens
+   - [ ] memory: on the NAS `sudo docker stats --no-stream jobs-backend`, once right away and once after the dossier;
+     *you see:* far less than Python's (see below)
+   - [ ] next morning: `sudo cat logs/update.log` and `sudo docker logs jobs-backend`; *you see:* `Up to date`, no errors
+
+### Reading the memory numbers
+
+Measured on a development computer with invented data, in MiB, 30 seconds after each step:
+
+| Step | Go: the app's own | Go: `docker stats` at most | Python: the app's own | Python: `docker stats` at most |
+|---|---|---|---|---|
+| At rest, freshly started | 11 | 15 | 75 | 82 |
+| After a dossier with ten photos | 14 | 132 | 153 | 267 |
+
+`docker stats` shows a number between the two: the app's own memory, which only the app can give back, plus files the
+system has read and keeps in memory as long as nothing else wants it. So a Go number well above 15 after a dossier or a
+large mail is no leak. Compare like with like: at rest and freshly started, Go should be far below Python (about 15
+against 80). Worry if it stays above 40 at rest the next morning **and** keeps growing from day to day.
+
+### What differs for the family
+
+The pages, logins, addresses and reminders are the same. What somebody could notice:
+
+- **Dossier:** bookmarks and document information of the single PDFs are not carried over; a transparent picture gets a
+  white background; the size shown in the preview is another. A few damaged PDFs that Python still took are now listed
+  as skipped in the preview (print such a PDF to a new PDF), and one that takes more than 30 seconds or too much memory
+  is refused with its name.
+- **Mails:** a very unusual one (hundreds of parts, a rare character set) can arrive as unreadable; it is kept in the
+  **Posteingang** as `.eml`.
+- **A database that doesn't fit** stops the Go backend from starting instead of being changed; the script then goes
+  back.
+
+The full list is in `docs/superpowers/specs/2026-12-23-go-backend-design.md`, "Deliberate differences".
+
+### The way back
+
+Change the image line in `compose.yaml` back to `ghcr.io/frankandreas/family-job-tracking/backend:latest` and run
+`scripts/deploy-nas.sh` (or the script on the NAS). The healthcheck line and `GOMEMLIMIT` stay.
+*You see:* `Updating: backend` and `Update complete, backend healthy`. Python goes on with everything entered with Go:
+going back by the image name **puts no older database in**.
+
+### Old backups
+
+A database from before the family hub (PINs, no logins at the hub) can't be used by the Go backend: it refuses to start
+(`none of the database's people is linked to the family hub`), and the script goes back to Python. To use such a
+backup: restore it with the **Python** image (`…/backend:latest`, the last one published), start it and **log in there
+once**, which links the people to the hub. Then switch to Go.
 
 ## A second, separate instance
 
@@ -337,8 +561,13 @@ the same. The examples use the suffix `papa`; pick your own.
 7. **In the second app:** set the **Eingangsadresse** to `bewerbungen-papa@<domain>` and send a test
    mail.
 8. **Updates and backups:** copy `nas-update.sh` into the second folder too and schedule it as a
-   second task (it reads `CONTAINER_PREFIX` from that folder's `.env`). Add the second `data/`
-   folder to Hyper Backup.
+   second task, some minutes after the first (it reads `CONTAINER_PREFIX` from that folder's `.env`). Add the second
+   `data/` folder to Hyper Backup.
+
+   Each instance has its own lock, log, backups and containers. They run the same image names, so each keeps its old
+   image under a tag of its own: `:previous` for `jobs`, `:previous-<prefix>` for the second (e.g.
+   `:previous-jobs-papa`). An undo in one gives the image name back to the older image on the whole NAS until the next
+   pull, the other instance's included; its running containers don't change.
 
 ## Troubleshooting
 
