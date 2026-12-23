@@ -6,6 +6,9 @@
 # folder must exist and belong to that user before the first start; it holds the
 # database and all attachments.
 #
+# The backend exists twice: the image ".../backend" (Python) and ".../backend-go" (Go), on the same data. To try the
+# Go one, change that one line (README_DOCKER.md, "Trying the Go backend").
+#
 # To try your local changes instead: docker compose up -d --build
 
 services:
@@ -19,6 +22,8 @@ services:
     environment:
       - DATABASE_URL=sqlite:///./data/jobs.db
       - DATA_DIR=/app/data
+      # For the Go backend (image backend-go), where Go collects garbage early enough to stay small; Python ignores it
+      - GOMEMLIMIT=64MiB
       - TZ=${TZ:-Europe/Zurich}
       # The login is the family hub's (FrankAndreas/family-hub): how this
       # backend reaches it (e.g. http://<NAS_IP>:8086), where browsers log in
@@ -34,7 +39,8 @@ services:
       - MAIL_FROM=${MAIL_FROM:-}
     restart: unless-stopped
     healthcheck:
-      test: [ "CMD-SHELL", "python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/health\")' || exit 1" ]
+      # Fits both backends: the Go image has no Python, the Python one no "family-jobs"
+      test: [ "CMD-SHELL", "family-jobs healthcheck 2>/dev/null || python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/health\")' 2>/dev/null || exit 1" ]
       interval: 30s
       timeout: 10s
       retries: 3
