@@ -211,6 +211,12 @@ case "$*" in *--decrypt*Heikel*) ` + then + ` ;; esac; exec "$real" "$@"`
 		"too many open files": func(t *testing.T, w *apitest.World, _ map[string]any) {
 			standIn(t, w, decrypt(`echo "qpdf: x: Too many open files" >&2; exit 2`))
 		},
+		"memory for one object": func(t *testing.T, w *apitest.World, _ map[string]any) {
+			standIn(t, w, decrypt(warning("object 20/0: error reading object: std::bad_alloc")))
+		},
+		"the disk for one object": func(t *testing.T, w *apitest.World, _ map[string]any) {
+			standIn(t, w, decrypt(warning("object 20/0: error reading object: Input/output error")))
+		},
 		"a file that can't be opened": func(t *testing.T, w *apitest.World, d map[string]any) {
 			if err := os.Chmod(filepath.Join(w.FilesDir, storedPath(t, w, d)), 0); err != nil {
 				t.Fatal(err)
@@ -244,6 +250,11 @@ case "$*" in *--decrypt*Heikel*) ` + then + ` ;; esac; exec "$real" "$@"`
 			wantNotMade(t, admins, "Heikel")
 		})
 	}
+}
+
+// warning makes a stand-in run qpdf, say this warning of the file it read, and end as qpdf does after one.
+func warning(text string) string {
+	return `eval "src=\${$(($#-1))}"; "$real" "$@"; echo "WARNING: $src: ` + text + `" >&2; exit 3`
 }
 
 func wantNotMade(t *testing.T, c *apitest.Client, title string) {

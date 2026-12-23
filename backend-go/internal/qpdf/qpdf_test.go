@@ -120,6 +120,58 @@ func TestWhoseFaultItIs(t *testing.T) {
 	}
 }
 
+// qpdf goes on where one object doesn't fit into its memory, or can't be read from the disk: it makes it nothing, says
+// so in a warning and succeeds. The page it belonged to would be blank.
+func TestAWarningOfTheMachineIsNoSuccess(t *testing.T) {
+	for _, warning := range []string{
+		"WARNING: $src: object 20/0: error reading object: std::bad_alloc",
+		"WARNING: $src (object 5 0, offset 9): error reading object: Input/output error",
+	} {
+		r := &qpdf.Runner{Command: standIn(t, warns(warning))}
+		if pages, err := prepare(t, r, apitest.Pages(2)); !errors.Is(err, qpdf.ErrFailed) {
+			t.Errorf("%s: %d pages, %v", warning, pages, err)
+		}
+		out := filepath.Join(t.TempDir(), "out.pdf")
+		if err := r.Merge(t.Context(), out, []string{write(t, "a.pdf", apitest.Pages(1))}); !errors.Is(err, qpdf.ErrFailed) {
+			t.Errorf("the merge, %s: %v", warning, err)
+		}
+	}
+}
+
+// warns runs the real qpdf and then, where it writes, says the warning; $src is the file it reads.
+func warns(warning string) string {
+	return `case "$*" in *--show-pages*) exec qpdf "$@" ;; esac
+eval "src=\${$(($#-1))}"
+case "$*" in *--empty*) eval "src=\${$(($#-2))}" ;; esac
+qpdf "$@"; echo "` + warning + `" >&2; exit 3`
+}
+
+// What a file says of itself, or is called, is not qpdf's word on the machine. qpdf quotes names of a file as they are,
+// line ends and all.
+func TestAFileCantSayThatTheMachineFailed(t *testing.T) {
+	for _, name := range []string{
+		"std::bad_alloc", "a:#20Input#2foutput#20error", "a#0aqpdf:#20std::bad_alloc#0ab",
+		"a#0aqpdf:#20open#20x#0ab", "a#0aWARNING:#20x:#20Too#20many#20open#20files#0ab",
+	} {
+		objects := apitest.Document("eins")
+		objects[1] = strings.Replace(objects[1], ">>", "/"+name+" 1 /"+name+" 2 >>", 1)
+		data := apitest.Objects(objects)
+		if pages, err := prepare(t, &qpdf.Runner{}, data); err != nil || pages != 1 {
+			t.Errorf("%s: %d pages, %v", name, pages, err)
+		}
+		// The same where qpdf gives up on the file: that stays the file's fault
+		objects[2] = "<< /Type /Pages /Count 1 >>"
+		objects[1] = strings.Replace(objects[1], "/Pages 2 0 R", "/Pages 99 0 R", 1)
+		if _, err := prepare(t, &qpdf.Runner{}, apitest.Objects(objects)); !errors.Is(err, qpdf.ErrUnreadable) {
+			t.Errorf("%s, broken: %v", name, err)
+		}
+	}
+	path := write(t, "std::bad_alloc: Input output error.pdf", apitest.Pages(1))
+	if pages, err := (&qpdf.Runner{}).Prepare(t.Context(), path, filepath.Join(t.TempDir(), "out.pdf")); err != nil || pages != 1 {
+		t.Error(pages, err)
+	}
+}
+
 // damaged are PDFs that qpdf would hand on with blank pages: the table of objects made anew, and what was in an object
 // stream, or a page's content, is gone.
 func TestATableMadeAnew(t *testing.T) {
@@ -134,7 +186,9 @@ func TestATableMadeAnew(t *testing.T) {
 		"an object that is not found":      []byte(strings.Replace(plain, "\n7 0 obj", "\n7 0 obx", 1)),
 		"a key that is none":               []byte(strings.Replace(plain, "/Contents 7", "\x00Contents 7", 1)),
 		"a key without its value":          []byte(strings.Replace(plain, "/Contents 7 0 R", "/Contents 7 0 R /X", 1)),
-		"an object without its end":        []byte(strings.Replace(plain, "endobj\n3 0 obj", "endobj3 0 obj", 1)),
+		"a stream without its end": []byte(strings.Replace(strings.Replace(plain, "endstream", "endstrea", 1),
+			"startxref\n", "startxref\n9", 1)),
+		"an object without its end": []byte(strings.Replace(plain, "endobj\n3 0 obj", "endobj3 0 obj", 1)),
 	} {
 		if pages, err := prepare(t, &qpdf.Runner{}, data); !errors.Is(err, qpdf.ErrUnreadable) {
 			t.Errorf("%s: %d pages, %v", name, pages, err)
