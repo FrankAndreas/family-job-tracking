@@ -41,6 +41,7 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/files"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/pagetitle"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/qpdf"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/reminders"
 )
 
 // Admin is the parent every test starts with.
@@ -107,6 +108,8 @@ type World struct {
 	Handler   http.Handler
 	// Dossier makes the app's dossiers, in temporary files of the test's own.
 	Dossier *dossier.Builder
+	// deps is what Handler was built from.
+	deps api.Deps
 }
 
 // Option changes the app's Deps before New builds it.
@@ -157,12 +160,32 @@ func New(t testing.TB, options ...Option) *World {
 	}
 	deps := api.Deps{DB: conn, Settings: settings, Now: w.Clock.Now, Hub: client, Auth: login, Titles: titles,
 		Dossier: w.Dossier}
-	for _, option := range options {
-		option(&deps)
-	}
-	w.Handler = api.New(deps)
+	w.deps = deps
+	w.Restart(options...)
 	return w
 }
+
+// Restart builds the app again on the same database and files, with these changes to what it was built from: as after
+// a start with another environment. Without a Send of the test's own no reminder reaches the real Resend.
+func (w *World) Restart(options ...Option) {
+	for _, option := range options {
+		option(&w.deps)
+	}
+	w.Settings = w.deps.Settings
+	service := &reminders.Service{}
+	if w.deps.Reminders != nil {
+		service.Send, service.URL = w.deps.Reminders.Send, w.deps.Reminders.URL
+	}
+	service.DB, service.Settings, service.Now = w.DB, w.deps.Settings, w.deps.Now
+	if service.Send == nil && service.URL == "" {
+		service.URL = "http://127.0.0.1:1/emails"
+	}
+	w.deps.Reminders = service
+	w.Handler = api.New(w.deps)
+}
+
+// Reminders is the service the app sends its reminders with.
+func (w *World) Reminders() *reminders.Service { return w.deps.Reminders }
 
 // Exec runs a statement on the world's database.
 func (w *World) Exec(query string, args ...any) {

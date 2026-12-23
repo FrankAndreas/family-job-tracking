@@ -22,6 +22,7 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/dossier"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/inbound"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/pagetitle"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/reminders"
 )
 
 // Deps is what the handlers need. Its fields come with the parts that use them.
@@ -37,6 +38,8 @@ type Deps struct {
 	MaxMailBytes int64
 	// Dossier makes the dossier's PDFs (nil: one with the usual temporary folder); serve gives its own.
 	Dossier *dossier.Builder
+	// Reminders sends the reminders (nil: one that asks Resend); serve gives its own, which its loop uses too.
+	Reminders *reminders.Service
 	// Now is the clock of the app's rules (nil: the real one); tests fix it.
 	Now func() time.Time
 }
@@ -97,6 +100,9 @@ func build(deps Deps) (*server, *http.ServeMux) {
 	if deps.MaxMailBytes == 0 {
 		deps.MaxMailBytes = maxMailBytes
 	}
+	if deps.Reminders == nil {
+		deps.Reminders = &reminders.Service{DB: deps.DB, Settings: deps.Settings, Now: deps.Now}
+	}
 	mux := http.NewServeMux()
 	s := &server{Deps: deps}
 	if s.Dossier == nil {
@@ -118,6 +124,8 @@ func build(deps Deps) (*server, *http.ServeMux) {
 	s.attachmentRoutes()
 	s.dashboardRoutes()
 	s.settingsRoutes()
+	s.integrationRoutes()
+	s.exportRoutes()
 	s.suggestionRoutes()
 	s.inboundRoutes()
 	s.inboxRoutes()

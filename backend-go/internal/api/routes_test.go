@@ -52,7 +52,8 @@ func TestRoutesWithoutALogin(t *testing.T) {
 		"GET /api/applications/{application_id}", "PATCH /api/applications/{application_id}",
 		"DELETE /api/applications/{application_id}", "POST /api/applications/{application_id}/events",
 		"PATCH /api/events/{event_id}", "DELETE /api/events/{event_id}", "GET /api/attachments/{attachment_id}",
-		"DELETE /api/attachments/{attachment_id}", "GET /api/dashboard", "GET /api/settings", "PATCH /api/settings") {
+		"DELETE /api/attachments/{attachment_id}", "GET /api/dashboard", "GET /api/settings", "PATCH /api/settings",
+		"GET /api/integrations", "POST /api/integrations/reminders/test", "GET /api/export") {
 		if !slices.Contains(s.routes, want) {
 			t.Errorf("%s is not among the routes %v", want, s.routes)
 		}

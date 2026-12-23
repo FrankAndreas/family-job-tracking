@@ -115,3 +115,12 @@ func TestOfEqualTimesTheFirstCounts(t *testing.T) {
 		t.Errorf("latest %v", last)
 	}
 }
+
+// A date typed wrong can be further back than a time.Duration reaches (292 years); Python counts its days all the same.
+func TestDaysSinceADateFarBack(t *testing.T) {
+	now := time.Date(2026, 10, 15, 5, 5, 0, 0, time.UTC)
+	when := time.Date(999, 5, 1, 23, 30, 0, 0, time.UTC)
+	if got := status.DaysSince(when, now); got != 375270 {
+		t.Errorf("%d days", got)
+	}
+}

@@ -20,7 +20,7 @@ import sqlite3
 import sys
 import tempfile
 import unicodedata
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -35,7 +35,9 @@ os.environ["TZ"] = "Europe/Zurich"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app import files, inbound, models, pagetitle, suggestions, timeutil, upgrade  # noqa: E402
+from app import (  # noqa: E402
+    export, files, inbound, integrations, models, pagetitle, reminders, suggestions, timeutil, upgrade,
+)
 from sqlalchemy import create_engine  # noqa: E402
 from starlette.responses import FileResponse  # noqa: E402
 
@@ -523,6 +525,367 @@ def forwards():
         "subjects": [{"subject": s, "forward": inbound.is_forward(s)} for s in subjects],
         "bodies": [{"body": b, "sender": inbound.forwarded_sender(b)} for b in bodies],
     }
+
+
+# Reminders, integrations and the export
+
+
+class _Environ:
+    """Sets variables for the app's config.env, and puts the old ones back."""
+
+    def __init__(self, **values):
+        self.values = values
+
+    def __enter__(self):
+        self.before = {name: os.environ.get(name) for name in self.values}
+        os.environ.update(self.values)
+
+    def __exit__(self, *_):
+        for name, value in self.before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def _digest_case(digest, app_url):
+    subject, text, html_body = reminders.render(digest, app_url)
+    item = lambda s: {"id": s.id, "label": s.label, "deadline": s.deadline.isoformat() if s.deadline else None}
+    return {
+        "due": [{"id": d.id, "company": d.company, "position": d.position, "days": d.days} for d in digest.due],
+        "inbox_count": digest.inbox_count,
+        "new": [item(s) for s in digest.new_suggestions],
+        "soon": [item(s) for s in digest.deadline_soon],
+        "app_url": app_url,
+        "subject": subject,
+        "text": text,
+        "html": html_body,
+    }
+
+
+@table("reminders/testdata/render.json")
+def reminder_mails():
+    due, item, digest = reminders.DueItem, reminders.SuggestionItem, reminders.Digest
+    nasty = "<b>\"Müller\" & Söhne's</b>"
+    one = [due(1, "Migros", "", 1)]
+    several = [due(7, nasty, "KV <'&\">", 41), due(3, "Coop", "Informatik", 11), due(9, " Lidl ", "", 0)]
+    s1 = [item(1, nasty, date(2026, 10, 20))]
+    s2 = [item(2, "jobs.ch", None), item(3, "A – B", date(99, 3, 4)), item(4, "C;D", date(2027, 1, 1))]
+    digests = [
+        digest([], 0), digest(one, 0), digest(several, 0), digest([], 1), digest([], 12),
+        digest([], 0, s2[:1]), digest([], 0, s2), digest([], 0, [], s1), digest([], 1, s2[:1], s1),
+        digest([], 2, s2, []), digest(one, 1, s2[:1], []), digest(several, 3, s2, s1),
+        digest(one, 0, [], s1),
+    ]
+    urls = ["", "https://bewerbungen.example.ch", "https://bewerbungen.example.ch///", "http://host/a b?x=<1>&y='2'\""]
+    return {"render": [_digest_case(d, u) for d in digests for u in urls]}
+
+
+@table("reminders/testdata/schedule.json")
+def reminder_schedule():
+    """_is_due_today and next_run around midnight and both clock changes."""
+    from types import SimpleNamespace
+
+    nows = []
+    for day in (datetime(2026, 3, 29), datetime(2026, 10, 25), datetime(2026, 12, 31)):
+        nows += [day + timedelta(hours=h) for h in (-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 8, 12, 21, 22, 23)]
+        nows += [day + timedelta(hours=h, minutes=m) for h in (0, 1) for m in (29, 30, 31, 59)]
+    nows += [datetime(2026, 10, 15, 4, 59, 59, 999999), datetime(2026, 10, 15, 5, 0), datetime(2026, 10, 15, 21, 59),
+             datetime(2026, 10, 15, 22, 1)]
+    cases = []
+    for now in nows:
+        local = timeutil.to_local(now).date()
+        for at in ("00:00", "00:01", "02:00", "02:30", "02:59", "03:00", "07:00", "23:59"):
+            for last in (None, local.isoformat(), (local - timedelta(days=1)).isoformat()):
+                settings = SimpleNamespace(reminder_time=at, last_reminder_date=last)
+                cases.append([
+                    now.isoformat(), at, last, reminders._is_due_today(settings, now),
+                    reminders.next_run(settings, now).isoformat(),
+                ])
+    return {"schedule": cases}
+
+
+@table("export/testdata/cells.json")
+def export_cells():
+    """The csv module as export._csv uses it, and round(size / 1024)."""
+    values = [
+        "", " ", "a", " leading", "trailing ", "a;b", "a,b", 'a"b', '"', '""', "a\rb", "a\nb", "a\r\nb", "\r", "\n",
+        "\t", "a\x0bb", "a\x0cb", "a\x00b", "a\u2028b", "\\.", "'", "=1+1", "Zürich 🎓", None, 0, -3, 12345678901, True,
+        False,
+    ]
+    rows = [[v] for v in values] + [[v, "x"] for v in values] + [["x", v] for v in values]
+    rows += [["", ""], [None, None], ["", "", ""], []]
+    sizes = [0, 1, 511, 512, 513, 1023, 1024, 1535, 1536, 1537, 2560, 3584, 26214400, 2**31 + 512, 2**40 + 1536]
+    return {
+        "rows": [{"row": row, "csv": export._csv(["h;1", "h2"], [row])} for row in rows],
+        "sizes": [{"size": n, "kb": round(n / 1024)} for n in sizes],
+    }
+
+
+def _sql(value):
+    if value is None:
+        return "NULL"
+    if isinstance(value, (bool, int)):
+        return str(int(value))
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _insert(into, /, **values):
+    return f"INSERT INTO {into} ({', '.join(values)}) VALUES ({', '.join(_sql(v) for v in values.values())})"
+
+
+def _at(day, clock="08:00:00", micro=0):
+    return f"{day} {clock}.{micro:06d}"
+
+
+NOW = datetime(2026, 10, 15, 5, 5, 0, 123)
+
+
+def _people():
+    def user(i, name, email, wants=True, active=True, from_hub=False, admin=False):
+        return _insert(
+            "users", id=i, name=name, is_admin=admin, email=email, wants_reminders=wants, hub_id=i + 100,
+            is_active=active, email_from_hub=from_hub, theme=None if i % 2 else "dark", created_at=_at("2026-01-02"),
+        )
+
+    return [
+        user(1, "Admin", "papa@example.ch", admin=True),
+        user(2, "berta; \"B\"", None, wants=False),
+        user(3, "Zora", "zora@example.ch"),
+        user(4, "anna", "anna@example.ch"),
+        user(5, "Émile", "emile@example.ch"),
+        user(6, "Removed", "removed@example.ch", active=False),
+        user(7, "Quiet", "quiet@example.ch", wants=False),
+    ]
+
+
+def _world():
+    """An invented database with what the readable files, the digest and the raw tables can be asked about."""
+    out = _people()
+    out.append(_insert(
+        "settings", id=1, followup_days=10, reminder_time="07:00", inbound_address="bewerbungen@example.ch",
+        last_reminder_date="2026-10-14", last_reminder_attempt_at=_at("2026-10-14", micro=5),
+        last_reminder_sent_at=_at("2026-10-10", "12:00:00"),
+    ))
+
+    def application(i, company, position="", channel="email", archived=False, **more):
+        values = dict(
+            id=i, company=company, position=position, location="", contact_name="", contact_email="",
+            contact_phone="", posting_url="", channel=channel, notes="", mail_tag=f"t{i:03d}", archived=archived,
+            created_at=_at("2026-09-01", micro=i), created_by=1,
+        )
+        values.update(more)
+        return _insert("applications", **values)
+
+    out += [
+        application(1, "Zürcher Bäckerei; \"Süss\"", "Lehrstelle\nBäcker/in", location=" Zürich ",
+                    contact_name="O'Hara", contact_email="hr@example.ch", contact_phone="+41 00 000 00 00",
+                    posting_url="https://example.ch/a?b=1;c=2", notes="Zeile 1\r\nZeile 2\r3"),
+        application(2, "apfel AG", channel="portal", archived=True, created_by=None),
+        application(3, "Zebra", "KV", channel="post"),
+        application(4, "Äpfel", channel="in_person"),
+        application(5, "Coop", "Detailhandel", channel="other"),
+        application(6, "Coop", "Logistik", channel="fax"),
+        application(7, "Ohne Ereignis"),
+        application(8, "<Tie & Co>", "A"),
+        application(9, "Alt und Würdig"),
+        application(10, "Angebot"),
+        application(11, "Rückzug"),
+        application(12, "Vergeben"),
+    ]
+    out += [
+        _insert("emails", id=1, message_id="<a@example.ch>", from_addr="hr@example.ch", to_addrs="x@example.ch",
+                subject="Re: Bewerbung; \"Termin\"", body_text="Hallo\nWelt", received_at=_at("2026-09-20"),
+                raw_path="zuercher/a.eml", application_id=1, parse_error=None, dismissed=False,
+                created_at=_at("2026-09-20", micro=1)),
+        _insert("emails", id=2, message_id="<b@example.ch>", from_addr="", to_addrs="", subject="", body_text="",
+                received_at=_at("2026-09-21"), raw_path=None, application_id=None, parse_error="kaputt",
+                dismissed=False, created_at=_at("2026-09-21")),
+        _insert("emails", id=3, message_id="<c@example.ch>", from_addr="s@example.ch", to_addrs="", subject="weg",
+                body_text="", received_at=_at("2026-09-22"), raw_path=None, application_id=None, parse_error=None,
+                dismissed=True, created_at=_at("2026-09-22")),
+    ]
+    events = [
+        # id, application, day, clock, type, note, by, email
+        (1, 1, "2026-09-01", "10:00:00", "sent", "", 1, None),
+        (2, 1, "2026-09-20", "08:00:00", "mail_received", "Antwort; \"ja\"", None, 1),
+        (3, 2, "2026-08-01", "10:00:00", "sent", "", 3, None),
+        (4, 3, "2026-10-04", "05:05:00", "sent", "", 1, None),
+        (5, 4, "2026-10-04", "05:05:00", "followed_up", "", 1, None),
+        (6, 5, "2026-09-01", "10:00:00", "sent", "", 1, None),
+        (7, 5, "2026-09-05", "10:00:00", "no_position", "Bilden nicht aus", 1, None),
+        (8, 5, "2026-09-05", "10:00:00", "note", "gleiche Zeit", 1, None),
+        (9, 6, "2026-09-05", "22:30:00", "sent", "", 2, None),
+        (10, 6, "2026-09-05", "22:30:00", "call", "gleichzeitig", 2, None),
+        (11, 8, "2026-09-05", "22:30:00", "interview", "", 6, None),
+        (12, 9, "0999-05-01", "23:30:00", "sent", "uralt", 1, None),
+        (13, 10, "2026-03-29", "01:30:00", "sent", "", 1, None),
+        (14, 10, "2026-10-01", "00:00:00", "offer", "", 1, None),
+        (15, 11, "2026-10-24", "22:30:00", "withdrawn", "Lieber nicht", 1, None),
+        (16, 12, "2026-03-28", "23:30:00", "position_filled", "", 1, None),
+    ]
+    out += [
+        _insert("events", id=i, application_id=a, occurred_at=_at(day, clock, 0 if i % 3 else 250000), type=kind,
+                note=note, created_by=by, email_id=mail, created_at=_at("2026-10-01"))
+        for i, a, day, clock, kind, note, by, mail in events
+    ]
+    attachments = [
+        (1, 1, None, "Lebenslauf; neu.pdf"), (2, None, 1, "Zusage \"A\".pdf"), (3, 2, None, "b.pdf"),
+        (4, 2, None, "a.pdf"), (5, None, 2, "eingang.pdf"), (6, None, 1, "c,d.pdf"),
+    ]
+    out += [
+        _insert("attachments", id=i, event_id=e, email_id=m, filename=name, path=f"x/{i}.pdf",
+                content_type="application/pdf", size=i * 100, created_at=_at("2026-10-01"))
+        for i, e, m, name in attachments
+    ]
+
+    def suggestion(i, created, status="open", company="", position="", deadline=None, **more):
+        values = dict(
+            id=i, url=f"https://www.Jobs.ch/{i}", url_key=f"https://jobs.ch/{i}", company=company,
+            position=position, location="", deadline=deadline, note="", status=status, decline_reason="",
+            application_id=None, source="app", created_by=1, created_at=created, decided_by=None, decided_at=None,
+        )
+        values.update(more)
+        return _insert("suggestions", **values)
+
+    out += [
+        suggestion(1, _at("2026-10-14"), company="Neu; AG", position="KV", note="Zeile\nzwei"),
+        suggestion(2, _at("2026-10-14"), url="Inserat auf Papier"),
+        suggestion(3, _at("2026-10-01"), deadline="2026-10-22", company="bald B"),
+        suggestion(4, _at("2026-10-02"), deadline="2026-10-15", position="nur Stelle"),
+        suggestion(5, _at("2026-10-01"), deadline="2026-10-22", company="bald A", created_by=None),
+        suggestion(6, _at("2026-10-01"), deadline="2026-10-23", company="später"),
+        suggestion(7, _at("2026-10-01"), deadline="2026-10-14", company="vorbei"),
+        suggestion(8, _at("2026-10-12"), status="declined", company="Nein", deadline="0099-03-04",
+                   decline_reason="zu \"weit\"", decided_by=3, decided_at=_at("2026-10-13", "23:30:00", 7)),
+        suggestion(9, _at("2026-10-12"), status="applied", company="Ja", application_id=3, decided_by=1,
+                   decided_at=_at("2026-10-13"), source="mail"),
+        suggestion(10, _at("2026-10-10", "12:00:00"), company="genau beim letzten"),
+    ]
+
+    def document(i, category, position, size, issued=None, **more):
+        values = dict(
+            id=i, category=category, title=f"Titel {i}; \"x\"", issued_on=issued, note="", outdated=i % 2 == 0,
+            in_dossier=i % 3 != 0, position=position, filename=f"datei {i}.pdf", path=f"_unterlagen/{i}.pdf",
+            content_type="application/pdf", size=size, created_by=None if i == 2 else 1,
+            created_at=_at("2026-07-01", "22:30:00"),
+        )
+        values.update(more)
+        return _insert("documents", **values)
+
+    out += [
+        document(1, "other", 0, 512), document(2, "report", 1, 1536, "2026-07-01"), document(3, "report", -1, 2560),
+        document(4, "report", 1, 1023, "0999-12-31"), document(5, "letter", 5, 0), document(6, "mystery", 0, 1025),
+        document(7, "cv", 0, 26214400), document(8, "certificate", 2, 3584),
+    ]
+    return out
+
+
+def _database(name, statements_):
+    from sqlalchemy.orm import Session
+
+    path = Path(_scratch.name) / name
+    path.unlink(missing_ok=True)
+    engine = create_engine(f"sqlite:///{path}")
+    models.Base.metadata.create_all(engine)
+    with sqlite3.connect(path) as conn:
+        for statement in statements_:
+            conn.execute(statement)
+    return Session(engine)
+
+
+@table("export/testdata/export.json")
+def export_files():
+    """build_zip's CSV files and entry names of an invented database and files folder."""
+    import zipfile
+
+    # In no order: the ZIP sorts them part by part
+    names = [
+        "zuercher/a.eml", "zuercher.alt/b.pdf", "zuercher-neu/c.pdf", "zuercher_2/d.pdf", "Zebra/z.pdf",
+        "apfel/ä Zürich.pdf", "apfel/.verborgen", "_posteingang/e.pdf", "_unterlagen/zeugnis/f.pdf", "top.txt",
+        "a b/g.pdf", "a/h.pdf", "a.pdf", "ß/i.pdf",
+    ]
+    data = Path(_scratch.name) / "export-data"
+    for name in names:
+        (data / "files" / name).parent.mkdir(parents=True, exist_ok=True)
+        (data / "files" / name).write_text(f"Inhalt von {name}\n", encoding="utf-8")
+    (data / "files" / "leer").mkdir(exist_ok=True)
+    world = _world()
+    with _Environ(DATA_DIR=str(data)), _database("export.db", world) as db:
+        path = export.build_zip(db)
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.namelist()
+            csvs = [
+                {"name": n, "csv": archive.read(n).decode("utf-8")} for n in entries if not n.startswith("files/")
+            ]
+        path.unlink()
+    columns = [
+        {"table": name, "columns": [c.name for c in model.__table__.columns if c.name not in export.EXCLUDED_COLUMNS]}
+        for name, model in export.TABLES
+    ]
+    return {"world": world, "files": names, "entries": entries, "csv": csvs, "columns": columns}
+
+
+@table("reminders/testdata/digests.json")
+def reminder_digests():
+    """build_digest and recipients of the export's invented database, at some instants and last reminders."""
+    cases = []
+    with _database("digest.db", _world()) as db:
+        settings = db.get(models.Settings, 1)
+        for now in (NOW, datetime(2026, 10, 14, 5, 5), datetime(2026, 10, 14, 5, 5, 0, 1), datetime(2026, 10, 15, 22, 30),
+                    datetime(2026, 10, 25, 1, 30), datetime(2026, 3, 29, 1, 30), datetime(2027, 1, 1)):
+            for since in (None, datetime(2026, 10, 10, 12), datetime(2026, 10, 14, 8)):
+                for days in (1, 10, 365):
+                    settings.last_reminder_sent_at, settings.followup_days = since, days
+                    db.commit()
+                    case = _digest_case(reminders.build_digest(db, now), "https://app.example.ch")
+                    cases.append({"now": now.isoformat(), "since": since and since.isoformat(), "days": days, **case})
+        recipients = reminders.recipients(db)
+    return {"digests": cases, "recipients": recipients}
+
+
+@table("integrations/testdata/status.json")
+def integration_states():
+    """integrations.status under different settings, people and bookkeeping."""
+    full = {
+        "INBOUND_SECRET": "invented", "RESEND_API_KEY": "re_invented", "MAIL_FROM": "Jobs <jobs@example.ch>",
+        "APP_URL": "https://app.example.ch",
+    }
+    empty = dict.fromkeys(full, "")
+    environments = [
+        empty, full, {**full, "APP_URL": ""}, {**full, "MAIL_FROM": ""}, {**full, "RESEND_API_KEY": "  "},
+        {**empty, "INBOUND_SECRET": "invented", "MAIL_FROM": " jobs@example.ch "},
+    ]
+    bare = [_insert("users", id=1, name="Admin", is_admin=True, email=None, wants_reminders=False, hub_id=1,
+                    is_active=True, email_from_hub=False, theme=None, created_at=_at("2026-01-02"))]
+    hub_address = [
+        "UPDATE users SET email_from_hub = 1 WHERE id = 1",
+        "UPDATE users SET email = NULL WHERE id = 3",
+    ]
+    states = {
+        "no settings row": bare,
+        "nobody at all": [],
+        "people": _world(),
+        "hub shares addresses": _world() + hub_address,
+        "only a removed person shares": _world() + ["UPDATE users SET email_from_hub = 1 WHERE id = 6"],
+        "errors": _world() + [
+            "UPDATE settings SET last_reminder_error = 'Resend 422: nein', last_inbound_error = 'kaputt', "
+            "last_inbound_at = '2026-10-01 08:00:00.000000', inbound_address = ''"
+        ],
+        "empty error texts": _world() + [
+            "UPDATE settings SET last_reminder_error = '', last_inbound_error = '', "
+            "last_inbound_at = '2026-10-01 08:00:00.000010'"
+        ],
+        "nobody wants them": _world() + ["UPDATE users SET wants_reminders = 0"],
+        "done today": _world() + ["UPDATE settings SET last_reminder_date = '2026-10-15', reminder_time = '18:30'"],
+    }
+    cases = []
+    for label, world in states.items():
+        for env in environments:
+            with _Environ(**env), _database("status.db", world) as db:
+                cases.append({"state": label, "env": env, "status": integrations.status(db, NOW)})
+    worlds = [{"state": label, "world": world} for label, world in states.items()]
+    return {"now": [NOW.isoformat()], "worlds": worlds, "cases": cases}
 
 
 def main(wanted):
