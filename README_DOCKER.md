@@ -327,7 +327,8 @@ An update also needs room for the new image beside the old one: keep at least 1 
 back, brings back files the new version had deleted or moved, and the app runs as before. What the new version had left
 is kept in `db-backups/`:
 
-- `undone-<time>.sqlite.gz`: the database as the new version left it,
+- `undone-<time>.sqlite.gz`: the database as the new version left it. Is something missing in the app that was entered
+  before the undo? It is in this copy: see [Putting a copy back](#putting-a-copy-back).
 - `undone-files-<time>/`: the files that are newer than the backup. The old database doesn't know them, so no page of
   the app shows them; they also stay in `data/files/`.
 - `undone-before-<time>/`: the files as they were before the update.
@@ -395,7 +396,8 @@ container names.)
 
 The update failed, but the new version may have been used since the backup, so putting that backup back could lose what
 was entered. The script notes that in its file of this update and keeps to it. Everything stays as it is, and each nightly run looks again: once the backend is healthy and the frontend
-leads to it, the run finishes by itself.
+leads to it, the run finishes by itself. **Until then no new version is pulled**, so a published fix doesn't arrive by
+waiting.
 
 1. Look why: `sudo cat logs/update.log`, `sudo docker logs jobs-backend`, `sudo docker logs jobs-frontend`.
 2. If the cause can be removed (a full disk, a setting in `.env` or `compose.yaml`), remove it and run the script again.
@@ -404,9 +406,16 @@ leads to it, the run finishes by itself.
    cd /volume1/docker/family-jobs
    sudo docker-compose up -d --no-deps --force-recreate frontend
    ```
-4. To go back instead, and **give up what was entered since the update began**: turn off the nightly task, then do steps
-   2 and 3 of [the failed rollback](#if-the-log-says-the-rollback-failed-too), put the database and the files that the
-   message names back as in [Putting a copy back](#putting-a-copy-back), and then:
+4. To go back to the previous version instead, turn off the nightly task and do steps 2 and 3 of [the failed
+   rollback](#if-the-log-says-the-rollback-failed-too). Then there are two ways:
+   - **Keep everything that was entered** (try this first): leave the database and the files as they are. The previous
+     version can usually go on with them; Python and Go share the database.
+   - **Give up what was entered since the update began**, only if the previous version can't work with the database: put
+     the database and the files that the message names back as in [Putting a copy back](#putting-a-copy-back), but
+     **leave out the last two lines of both blocks there** (`docker start` and `docker restart`). They would start the
+     failed new version on the database just put back.
+
+   For both ways, start the previous version now:
    ```bash
    cd /volume1/docker/family-jobs
    sudo docker-compose up -d
@@ -421,7 +430,8 @@ For a database copy (`db-backups/….sqlite.gz`: the backup `jobs-<time>`, `undo
 is one, the folder with the files of the same moment (`jobs-<time>.files`, `undone-before-<time>` or `before-go-files`).
 It **replaces** what the app has now; what is replaced is kept in `db-backups/replaced-<time>.db` and
 `db-backups/replaced-files-<time>/`. For `undone-<time>.sqlite.gz`, the database as a new version left it, put only the
-database back: its files are still in `data/files`.
+database back: its files are still in `data/files`. Everything entered since that copy was made, so also since the undo,
+is then gone from the app and only in `replaced-<time>.db`.
 
 The database (write the copy's name in the second line):
 ```bash
@@ -491,7 +501,8 @@ other one stays as it is until you do the same there, with its folder and contai
    sudo docker restart jobs-frontend
    ```
    *You see:* `sudo ls db-backups` lists `before-go.sqlite.gz` and `before-go-files` (the latter only if a file was ever
-   uploaded), and the app is back. Delete both when the trial is over.
+   uploaded), and the app is back. Delete both when the trial is over. If it says that there is a copy already although Go
+   has never run (a try broken off, or one from long ago), delete both and do this step again.
 4. **Edit `compose.yaml` on the NAS.** The switch is one line, in the `backend:` part:
    ```yaml
        image: ghcr.io/frankandreas/family-job-tracking/backend-go:latest
