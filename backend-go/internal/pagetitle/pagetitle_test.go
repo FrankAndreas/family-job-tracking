@@ -381,17 +381,51 @@ func TestAddressesAsPython(t *testing.T) {
 		}
 	}
 	table(t, "testdata/addresses.json", &values)
+	// Public for Python, refused here: the IPv4 address inside is not public (IsPublic is deliberately stricter)
+	stricter := map[string]bool{
+		"::2": true, "::192.168.1.1": true,
+		"64:ff9b::192.168.1.1": true, "64:ff9b::": true, "64:ff9b::ffff:ffff": true,
+	}
 	for _, c := range values.Addresses {
 		address, err := netip.ParseAddr(c.Address)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := pagetitle.IsPublic(address); got != c.Public {
-			t.Errorf("%s: %v, Python says %v", c.Address, got, c.Public)
+		want := c.Public && !stricter[c.Address]
+		if got := pagetitle.IsPublic(address); got != want {
+			t.Errorf("%s: %v, want %v (Python says %v)", c.Address, got, want, c.Public)
 		}
 	}
 	if len(values.Addresses) < 80 || pagetitle.IsPublic(netip.Addr{}) {
 		t.Error("too few addresses, or none counts as public")
+	}
+}
+
+// IPv6 addresses that carry an IPv4 one: the inner one must be public, too.
+func TestAddressesWithAnIPv4AddressInside(t *testing.T) {
+	for address, want := range map[string]bool{
+		// NAT64
+		"64:ff9b::192.168.1.1": false, "64:ff9b::10.0.0.1": false, "64:ff9b::127.0.0.1": false, "64:ff9b::9.9.9.9": true,
+		// IPv4-compatible
+		"::192.168.1.1": false, "::10.0.0.1": false, "::127.0.0.1": false, "::9.9.9.9": true,
+		// 6to4: Python refuses all of it, the public ones included, and so it stays
+		"2002:c0a8:101::1": false, "2002:a00:1::1": false, "2002:7f00:1::1": false, "2002:909:909::1": false,
+		// Teredo, with the server's address in bits 32 to 63 and the client's, inverted, at the end
+		"2001:0:c0a8:101::1": false, "2001:0:a00:1::1": false, "2001:0:7f00:1::1": false,
+		"2001:0:909:909::3f57:fefe": false,
+	} {
+		if got := pagetitle.IsPublic(netip.MustParseAddr(address)); got != want {
+			t.Errorf("%s: %v, want %v", address, got, want)
+		}
+	}
+}
+
+func TestAPrivateAddressInsideNAT64IsNotConnectedTo(t *testing.T) {
+	web := fakeweb.New(t)
+	web.DNS["nas.example.ch"] = []string{"64:ff9b::192.168.1.1"}
+	web.Pages[at("nas.example.ch", "/")] = html("<title>NAS</title>")
+	if got := title(web.Fetcher(), "https://nas.example.ch/"); got != "<none>" || len(web.Dials()) != 0 {
+		t.Errorf("%q %v", got, web.Dials())
 	}
 }
 
