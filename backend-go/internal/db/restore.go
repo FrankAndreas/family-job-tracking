@@ -59,7 +59,22 @@ func Restore(url, src string, in io.Reader) error {
 	if err != nil {
 		return fmt.Errorf("restore: %w", err)
 	}
+	warnUnlinked(copyPath)
 	return nil
+}
+
+// warnUnlinked says when the database just restored from the file at path is one serve will refuse (checkLinked): the
+// restore stands, as such a backup is what the last Python image needs to link its people.
+func warnUnlinked(path string) {
+	conn, err := sql.Open("sqlite3", "file:"+path+"?mode=ro")
+	if err != nil {
+		slog.Warn("The restored database could not be checked", "error", err)
+		return
+	}
+	defer conn.Close()
+	if err := checkLinked(conn); err != nil {
+		slog.Warn("The database is restored, but this backend will not start with it", "reason", err)
+	}
 }
 
 func save(path string, in io.Reader) error {
