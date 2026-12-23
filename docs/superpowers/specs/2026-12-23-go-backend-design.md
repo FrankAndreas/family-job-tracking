@@ -202,6 +202,10 @@ Each gets its own PR after the port:
    the next real reminder.
 2. Deleting an application, event, attachment or document removes its **files before the database is saved**; if saving
    fails, the row points to nothing.
+3. **Attachments deeper inside a mail aren't listed:** a PDF in a formatted mail from Apple Mail or an iPhone, and one in a
+   signed mail (which shows an empty `anhang-1` instead). The `.eml` is kept whole and holds them.
+4. A **suggested link to the home's own public address** reaches the NAS or router on ports 80 and 443; only the page's
+   title comes back, and only to somebody logged in.
 
 ## Left to the builder
 
