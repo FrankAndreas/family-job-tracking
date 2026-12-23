@@ -30,10 +30,23 @@ var (
 	)
 )
 
+// carriers are the IPv6 blocks whose last 32 bits are an IPv4 address: NAT64 and the old IPv4-compatible form.
+var carriers = prefixes("64:ff9b::/96", "::/96")
+
 // IsPublic tells whether the address is on the public internet: Python's is_global and not is_multicast, of an IPv4
 // address written as IPv6 (::ffff:1.2.3.4) what holds for the IPv4 one. A zone ("%eth0") counts for nothing.
+//
+// Deliberately stricter than Python's is_global for NAT64 and IPv4-compatible addresses: the IPv4 address inside must
+// be public, too, so 64:ff9b::192.168.1.1 doesn't lead into the home network. 6to4 (2002::/16) and Teredo (2001::/32)
+// carry IPv4 addresses as well; they are refused as a whole, as in Python.
 func IsPublic(address netip.Addr) bool {
 	address = address.WithZone("").Unmap()
 	contains := func(p netip.Prefix) bool { return p.Contains(address) }
+	if slices.ContainsFunc(carriers, contains) {
+		bytes := address.As16()
+		if !IsPublic(netip.AddrFrom4([4]byte(bytes[12:]))) {
+			return false
+		}
+	}
 	return address.IsValid() && (!slices.ContainsFunc(notPublic, contains) || slices.ContainsFunc(publicInThem, contains))
 }
