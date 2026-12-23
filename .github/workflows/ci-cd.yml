@@ -6,6 +6,12 @@ on:
   # Started by the Dependabot auto-merge (its merge starts no push run)
   workflow_dispatch:
 
+# One run per branch at a time: two runs of main would overwrite each other's tags, and an older commit could end last
+# and take `latest` back. A run is never cancelled; one that still waits gives way to a newer one
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   checks:
     uses: ./.github/workflows/pr-checks.yml
@@ -42,8 +48,10 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ matrix.image }}
+          # `latest` only from main (below): a run started by hand on a branch must not reach the NAS
+          flavor: latest=false
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable={{is_default_branch}}
             type=sha
       - uses: docker/build-push-action@v7
         with:
