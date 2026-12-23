@@ -8,11 +8,13 @@ package api
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/validation"
 
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/apierr"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/db/stored"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/pytext"
 )
 
@@ -283,5 +285,68 @@ func (c *timePatch) Resolve(_ huma.Context, path *huma.PathBuffer) []error {
 		return []error{&huma.ErrorDetail{Location: path.String(), Message: "Input should be a valid datetime"}}
 	}
 	c.at = at
+	return nil
+}
+
+// cleanLink is clean_link: a trimmed http(s) link; anything else is refused.
+func cleanLink(value *string, path *huma.PathBuffer) []error {
+	if value == nil {
+		return nil
+	}
+	*value = pytext.Strip(*value)
+	lower := pytext.Lower(*value)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") || pytext.Len(*value) <= len("https://") {
+		return []error{apierr.Rule(path.String(), "Der Link muss mit http:// oder https:// beginnen")}
+	}
+	return nil
+}
+
+// linkIn is a link that must be there.
+type linkIn struct{ change[string] }
+
+// Schema implements huma.SchemaProvider.
+func (linkIn) Schema(huma.Registry) *huma.Schema { return textSchema(500, false) }
+
+// Resolve implements huma.ResolverWithPath.
+func (c *linkIn) Resolve(_ huma.Context, path *huma.PathBuffer) []error {
+	if c.Value == nil {
+		return notNull(c.change, path)
+	}
+	return cleanLink(c.Value, path)
+}
+
+// linkPatch is the change of a link; null changes nothing.
+type linkPatch struct{ change[string] }
+
+// Schema implements huma.SchemaProvider.
+func (linkPatch) Schema(huma.Registry) *huma.Schema { return textSchema(500, true) }
+
+// Resolve implements huma.ResolverWithPath.
+func (c *linkPatch) Resolve(_ huma.Context, path *huma.PathBuffer) []error {
+	return cleanLink(c.Value, path)
+}
+
+// dateChange is the change of a date, "YYYY-MM-DD"; null takes it away.
+type dateChange struct {
+	change[string]
+	date stored.NullDate
+}
+
+// Schema implements huma.SchemaProvider.
+func (dateChange) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeString, Format: "date", Nullable: true}
+}
+
+// Resolve implements huma.ResolverWithPath.
+func (c *dateChange) Resolve(_ huma.Context, path *huma.PathBuffer) []error {
+	if c.Value == nil {
+		return nil
+	}
+	day, err := time.Parse(time.DateOnly, *c.Value)
+	// Python's years start at 1
+	if err != nil || day.Year() < 1 {
+		return []error{&huma.ErrorDetail{Location: path.String(), Message: validation.MsgExpectedRFC3339Date}}
+	}
+	c.date = stored.NullDate{V: stored.Date{Time: day}, Valid: true}
 	return nil
 }

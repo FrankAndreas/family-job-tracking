@@ -10,6 +10,9 @@ and the schema an empty database gets (backend-go/internal/db/create.sql).
 Invented values only, and the same ones on every run (each table seeds its own random numbers).
 """
 
+import base64
+import encodings.aliases
+import ipaddress
 import json
 import os
 import random
@@ -19,6 +22,7 @@ import tempfile
 import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urljoin
 
 ROOT = Path(__file__).resolve().parents[1]
 INTERNAL = ROOT / "backend-go" / "internal"
@@ -31,7 +35,7 @@ os.environ["TZ"] = "Europe/Zurich"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app import files, models, timeutil, upgrade  # noqa: E402
+from app import files, models, pagetitle, suggestions, timeutil, upgrade  # noqa: E402
 from sqlalchemy import create_engine  # noqa: E402
 from starlette.responses import FileResponse  # noqa: E402
 
@@ -245,6 +249,189 @@ def disposition():
             {"name": n, "header": FileResponse("x", filename=n).headers["content-disposition"]} for n in download
         ],
         "types": [{"type": t, "header": FileResponse("x", media_type=t).headers["content-type"]} for t in types],
+    }
+
+
+def invented_links():
+    """Links as people type them: ports, www., utm_, percent signs, "+", ";", IPv6, user@host, free text."""
+    return [
+        "https://www.Yousty.ch/de-CH/lehrstellen/123/", "HTTPS://jobs.ch/a?b=2&a=1#top",
+        "https://jobs.ch/a?utm_source=x&id=7&fbclid=y&gclid=z", "  https://jobs.ch/a  ", "Inserat auf Papier",
+        "https://jobs.ch:443/a", "http://jobs.ch:80/a", "https://jobs.ch:8443/a", "https://jobs.ch:0/a",
+        "https://jobs.ch:00443/a", "https://jobs.ch:abc/a", "https://jobs.ch:65536/a", "https://jobs.ch:/a",
+        "https://jobs.ch:-1/a", "https://jobs.ch:\u0664/a", "https://www.www.jobs.ch/", "https://WWW.Jobs.CH",
+        "https://jobs.ch/a?UTM_Source=x&FBCLID=1&GClid=2&utm=3&xutm_a=4", "https://jobs.ch/a?q=%C3%BC&r=\u00fc",
+        "https://jobs.ch/a?q=a+b&r=a%20b&s=a%2Bb", "https://jobs.ch/a?b=&a&=c&&d=1=2", "https://jobs.ch/a?x=1;y=2",
+        "https://jobs.ch/a?p=%&q=%zz&r=%1&s=%C3", "https://jobs.ch/a?p=%ff%fe&q=%e2%82&r=%f0%9f%98", "https://jobs.ch/a?z=2&z=10&Z=1&a=b",
+        "https://jobs.ch/%C3%BC/", "https://jobs.ch/\u00fc//", "https://jobs.ch/a;p?x=1", "https://jobs.ch//a//",
+        "https://jobs.ch/a b?c=d e", "https://jobs.ch/a?", "https://jobs.ch/a#", "https://jobs.ch?x=1", "https://jobs.ch#a?b",
+        "https://[2001:DB8::1]/a", "https://[2001:db8::1]:8080/a", "https://[fe80::1%25ETH0]/", "https://user:PW@Jobs.ch/a",
+        "https://a@b@jobs.ch/a", "https://@jobs.ch/a", "https://jobs.ch@/a", "https://:80/a", "https:///nohost",
+        "https://", "https://M\u00dcLLER.ch/Stellen", "https://\u0130.ch/", "https://\u039f\u0394\u039f\u03a3.gr/", "https://jo\tbs.c\nh/a\r",
+        "\x01\x1f https://jobs.ch/a \x01", "\u00a0https://jobs.ch/a\u00a0", "https:\\\\jobs.ch\\a", "https:/jobs.ch/a", "jobs.ch/a",
+        "//jobs.ch/a", "www.jobs.ch/a", "mailto:hr@jobs.ch", "1https://jobs.ch/a", "ht tp://jobs.ch/a", "ftp://jobs.ch/a", "",
+        "   ", "Siehe   Zettel\u2003auf\u001cdem Tisch", "https://xn--mller-kva.ch/a", "https://jobs.ch./a",
+        # Python raises on these (a 500 there)
+        "https://[abc", "https://abc]/", "https://[1.2.3.4]/", "https://[jobs.ch]/", "https://a[::1]/", "https://[::1]a/",
+        "https://jobs\u2100.ch/", "https://jobs.ch\uff1a80/", "https://[v1.x]/", "https://[vg.x]/", "//[",
+    ]
+
+
+@table("suggestions/testdata/links.json")
+def links():
+    """suggestions.normalize_url, label, extract_links and clean_subject."""
+
+    def attempt(make):
+        try:
+            return {"out": make()}
+        except ValueError:
+            return {"raises": True}
+
+    texts = [
+        "Schau mal: https://yousty.ch/a. Und (https://jobs.ch/b?x=1), nochmals https://yousty.ch/a", "", "Keine Links hier",
+        "HTTP://A.CH/x HTTPS://b.ch", "<https://a.ch/x>", '"https://a.ch/x" \'https://b.ch\'', "[https://a.ch/x](https://b.ch/y)",
+        "https://a.ch/x...!?;:,", "https://a.ch/x\u00a0https://b.ch\u2003c https://c.ch\u001cd", "https:// http://. https://.,",
+        "http://a.ch/http://b.ch", "xhttps://a.ch/{y}|z^`", "https://a.ch/a_(b)", "http\u017f://a.ch/x htTps://b.ch",
+        "https://a.ch/\u00fc?q=1&r=2#f\nhttps://a.ch/\u00fc?q=1&r=2#f", "https://a.ch/x\u200by\x0bz https://a.ch/x\x85w",
+    ]
+    subjects = [
+        "Fwd: Lehrstelle Informatiker", "WG: Fw: FWD:  Koch", "Koch", "  wg :  Koch  ", "fw:fw:fw:Koch", "Fwd Koch",
+        "Re: Fwd: Koch", "AW: Koch", "\u00a0Fwd\u00a0:\u00a0Koch\u001c", "Fwd:", "", "Koch WG: Zimmer", "fwdd: x", "WG:\nFW:\tx ",
+    ]
+    return {
+        "normalize": [{"in": u, **attempt(lambda: suggestions.normalize_url(u))} for u in invented_links()],
+        "label": [
+            {"url": u, **attempt(lambda: suggestions.label(models.Suggestion(url=u, company="", position="")))}
+            for u in invented_links()
+        ],
+        "extract": [{"in": t, "out": suggestions.extract_links(t)} for t in texts],
+        "subjects": [{"in": t, "out": suggestions.clean_subject(t)} for t in subjects],
+    }
+
+
+@table("pagetitle/testdata/addresses.json")
+def addresses():
+    """pagetitle._is_public: both ends of every special range, and the addresses next to them."""
+    nets = [
+        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
+        "192.0.0.9/32", "192.0.0.10/32", "192.0.0.170/31", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16",
+        "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",
+        "::1/128", "::/128", "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:1::1/128",
+        "2001:1::2/128", "2001:1::3/128", "2001:2::/48", "2001:3::/32", "2001:4:112::/48", "2001:10::/28",
+        "2001:20::/28", "2001:30::/28", "2001:db8::/32", "2002::/16", "3fff::/20", "5f00::/16", "fc00::/7",
+        "fe80::/10", "fec0::/10", "ff00::/8",
+    ]
+    found = [
+        "8.8.8.8", "8.8.4.4", "1.1.1.1", "2606:4700::1111", "2a00:1450:4001::200e", "::2", "::ffff:8.8.8.8",
+        "::ffff:192.168.1.10", "::ffff:127.0.0.1", "::ffff:224.0.0.1", "::ffff:100.64.0.1", "::ffff:192.0.0.9",
+        "64:ff9b::192.168.1.1", "64:ff9b::8.8.8.8", "2002:c0a8:101::1", "2002:808:808::1", "::192.168.1.1", "::8.8.8.8",
+        "fe80::1%eth0", "2606:4700::1111%eth0", "::ffff:10.0.0.1%3", "::1%lo",
+    ]
+    for net in nets:
+        n = ipaddress.ip_network(net)
+        kind = type(n.network_address)
+        first, last = int(n.network_address), int(n.broadcast_address)
+        for value in (first - 1, first, last, last + 1):
+            if 0 <= value < 2 ** n.max_prefixlen:
+                found.append(str(kind(value)))
+    return {"addresses": [{"address": a, "public": pagetitle._is_public(a)} for a in dict.fromkeys(found)]}
+
+
+@table("pagetitle/testdata/titles.json")
+def titles():
+    """pagetitle.extract_title."""
+    pages = [
+        '<title>Fallback</title><meta property="og:title" content="Lehrstelle &amp; Mehr">', "<title>\n  Informatiker   EFZ\n</title>",
+        "<TITLE>Gross</TITLE>", "<Title>Koch &amp; K\u00f6chin &lt;EFZ&gt; &#8211; &#x1F373; &nbsp;x &notit; &copy2026 &unknown;</title>",
+        '<META PROPERTY="OG:TITLE" CONTENT="Gross"><title>x</title>', '<meta name="og:title" content="Mit name">',
+        '<meta property="" name="og:title" content="leeres property">', '<meta property="description" name="og:title" content="nein">',
+        '<meta property="og:title" content=""><meta property="og:title" content="zweite"><meta property="og:title" content="dritte">',
+        '<meta property="og:title" content="   "><title>x</title>', '<meta property="og:title"><title>ohne content</title>',
+        '<meta property="og:title" content="selbst" />', "<meta property=og:title content=ohne>", "<meta property='og:title' content='a &amp b &ampx=1 &amp=2 &lt;'>",
+        "<svg><title>Bild</title></svg><title>Seite</title>",
+        "<title>erste</title><title>zweite</title>", "<title></title><title>zweite</title>", "<title/><title>zweite</title>",
+        "<title>ohne Ende", "<html><head><title>ohne Ende</head><body>x</body>", "<title>halb</title", "<title>halb</title >",
+        "<title>halb</title x", "<title>halb</titles></title>", "<title>a <b>fett</b> <!-- kein --> </title>",
+        "<title>a</TITLE>", "<!-- <title>Kommentar</title> --><title>echt</title>", "<!-- offen <title>weg</title>",
+        '<script>var a = "<title>Script</title>";</script><title>echt</title>', "<style>/* <title>x</title> */</style><title>echt</title>",
+        "<script><!--<script></script><title>nach script</title>",
+        "<script><!-- x", "<SCRIPT type=x><!--</SCRIPT ><title>nach SCRIPT</title>", "<script></script", "<script/><title>nach leerem script</title>", "<noscript><title>im noscript</title></noscript>",
+        '<noscript><meta property="og:title" content="noscript"></noscript>', "<textarea><title>x</title></textarea><title>echt</title>",
+        "<iframe><title>x</title></iframe><title>echt</title>", "<template><title>im template</title></template>",
+        "</title><title>nach Ende</title>", "</><title>nach leerem Ende</title>", "<!DOCTYPE html><?php x ?><title>x</title>",
+        "<![CDATA[x]]><title>x</title>", '<meta property="og:title" content="offen"', '<a href="x<title>nein</title>',
+        "<p>kein Titel</p>", "", "<title>" + "x" * 300 + "</title>", "<title>" + "\u00e4 " * 150 + "</title>",
+        "<title>a\r\nb\tc\u00a0d\u2003e\u001cf</title>", "<title> &#32; </title>", "<title>&#128; &#150;</title>",
+        "< title>x</ title><title>y</title>", "<title\nlang=de>mit Attribut</title\n>", "<title>1 < 2 & 3 > 0</title>",
+        "<plaintext><title>x</title>",
+    ]
+    return {"titles": [{"html": p, "title": pagetitle.extract_title(p)} for p in pages]}
+
+
+@table("pagetitle/testdata/charsets.json")
+def charsets():
+    """bytes.decode(charset, errors="replace") as fetch_title does it, for the codecs the Go backend knows."""
+    single = [
+        "ascii", "latin_1", *(f"iso8859_{n}" for n in (2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15, 16)),
+        *(f"cp{n}" for n in (437, 850, 852, 855, 858, 860, 862, 863, 865, 866, 874)), *(f"cp125{n}" for n in range(9)),
+        "koi8_r", "koi8_u", "mac_roman", "mac_cyrillic",
+    ]
+    multi = {
+        "utf_8": "Z\u00fcrich \u20ac \U0001f373", "utf_8_sig": "Z\u00fcrich", "utf_16": "Z\u00fcrich", "utf_16_le": "Z\u00fcrich",
+        "utf_16_be": "Z\u00fcrich", "utf_32": "Z\u00fcrich", "gbk": "\u6599\u7406\u4eba", "gb2312": "\u6599\u7406\u4eba", "gb18030": "\u6599\u7406\u4eba \u20ac",
+        "big5": "\u5eda\u5e2b", "shift_jis": "\u6599\u7406\u4eba", "cp932": "\u6599\u7406\u4eba", "euc_jp": "\u6599\u7406\u4eba", "iso2022_jp": "\u6599\u7406\u4eba",
+        "euc_kr": "\uc694\ub9ac\uc0ac", "cp949": "\uc694\ub9ac\uc0ac",
+    }
+
+    def case(name, raw):
+        try:
+            text = raw.decode(name, errors="replace")
+        except LookupError:
+            text = raw.decode("utf-8", errors="replace")
+        return {"name": name, "in": base64.b64encode(raw).decode(), "out": text}
+
+    every = bytes(range(256))
+    cases = [case(name, every) for name in single]
+    cases += [case(name, text.encode(name)) for name, text in multi.items()]
+    cases += [
+        case("utf-8", raw)
+        for raw in (b"a\xffb", b"\xe2\x82", b"\xe2\x82a", b"\xf0\x9f\x98", b"\xed\xa0\x80", b"\xc0\xaf", b"\xe0\x80\xaf", b"\x80\x80", b"\xef\xbb\xbfx")
+    ]
+    # Every other spelling Python knows for these codecs
+    known = set(single) | set(multi)
+    spelled = [alias for alias, codec in sorted(encodings.aliases.aliases.items()) if codec in known]
+    spelled += ["UTF-8", "Utf8", "ISO-8859-1", "iso 8859 15", "Windows-1252", "US-ASCII", "--latin1", "x-bogus", "rot13", "base64",
+                "none", "binary", "iso-8859-99", "utf-9"]
+    cases += [case(name, "Z\u00fcrich".encode()) for name in spelled]
+    return {"charsets": cases}
+
+
+@table("pagetitle/testdata/urls.json")
+def page_urls():
+    """pagetitle._split, and urljoin of a redirect's Location."""
+
+    def split(url):
+        try:
+            scheme, host, port, target = pagetitle._split(url)
+        except (ValueError, pagetitle.Refused):
+            return {"url": url, "ok": False}
+        return {"url": url, "ok": True, "scheme": scheme, "host": host, "port": port, "target": target}
+
+    def join(base, location):
+        try:
+            return {"base": base, "location": location, "out": urljoin(base, location)}
+        except ValueError:
+            return {"base": base, "location": location, "raises": True}
+
+    bases = ["https://yousty.ch/a/b/c?q=1#f", "http://yousty.ch", "https://yousty.ch/dir/"]
+    locations = [
+        "d", "/d", "../d", "../../../../d", "./d", ".", "..", "d/.", "d/..", "a//b", "//jobs.ch/x", "///x", "https://jobs.ch/long",
+        "HTTP://jobs.ch", "https:d", "http:d", "https:/d", "https:", "ftp://x/y", "mailto:a@b.ch", "?", "?x=2", "#", "#g", ";p",
+        "d?x#y", " /d ", "d\te", "//[::1]/x", "//[", "x:y", "%2e%2e/d", "\u00fc", "d;p?q", "//jobs.ch", "g;x=1/../y",
+    ]
+    return {
+        "split": [split(u) for u in invented_links()],
+        "join": [join(b, l) for b in bases for l in locations],
     }
 
 
