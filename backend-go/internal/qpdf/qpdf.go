@@ -237,6 +237,9 @@ var notTheFile = []string{
 	"Disk quota exceeded", "Read-only file system", "Input/output error",
 }
 
+// readFailed is how qpdf words a read that failed. A file that is only too short gets other words.
+var readFailed = regexp.MustCompile(`: read [0-9]+ bytes$`)
+
 // harmless are the lines of a table made anew only because text stands behind the file's end.
 var harmless = []string{
 	"file is damaged", "can't find startxref", "Attempting to reconstruct cross-reference table",
@@ -245,7 +248,8 @@ var harmless = []string{
 
 // ofTheMachine tells whether a message, its file's path taken off, ends in one of those errors.
 func ofTheMachine(message string) bool {
-	return slices.ContainsFunc(notTheFile, func(words string) bool { return strings.HasSuffix(message, ": "+words) })
+	return readFailed.MatchString(message) ||
+		slices.ContainsFunc(notTheFile, func(words string) bool { return strings.HasSuffix(message, ": "+words) })
 }
 
 // said reads what qpdf says on stderr, line by line, without keeping it: a damaged file can make it say much.

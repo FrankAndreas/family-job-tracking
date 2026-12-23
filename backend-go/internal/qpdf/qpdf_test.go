@@ -126,6 +126,7 @@ func TestAWarningOfTheMachineIsNoSuccess(t *testing.T) {
 	for _, warning := range []string{
 		"WARNING: $src: object 20/0: error reading object: std::bad_alloc",
 		"WARNING: $src (object 5 0, offset 9): error reading object: Input/output error",
+		"WARNING: $src (offset 276): read 128 bytes",
 	} {
 		r := &qpdf.Runner{Command: standIn(t, warns(warning))}
 		if pages, err := prepare(t, r, apitest.Pages(2)); !errors.Is(err, qpdf.ErrFailed) {
@@ -135,6 +136,20 @@ func TestAWarningOfTheMachineIsNoSuccess(t *testing.T) {
 		if err := r.Merge(t.Context(), out, []string{write(t, "a.pdf", apitest.Pages(1))}); !errors.Is(err, qpdf.ErrFailed) {
 			t.Errorf("the merge, %s: %v", warning, err)
 		}
+	}
+}
+
+// qpdf gives up where what it can't do without can't be read from the disk; that is not the file's fault.
+func TestAReadErrorThatEndsQpdf(t *testing.T) {
+	const says = `echo "qpdf: $src: read 1024 bytes" >&2; exit 2`
+	r := &qpdf.Runner{Command: standIn(t, `eval "src=\${$(($#-1))}"; `+says)}
+	if pages, err := prepare(t, r, apitest.Pages(2)); !errors.Is(err, qpdf.ErrFailed) {
+		t.Errorf("%d pages, %v", pages, err)
+	}
+	r = &qpdf.Runner{Command: standIn(t, `eval "src=\${$(($#-2))}"; `+says)}
+	out := filepath.Join(t.TempDir(), "out.pdf")
+	if err := r.Merge(t.Context(), out, []string{write(t, "a.pdf", apitest.Pages(1))}); !errors.Is(err, qpdf.ErrFailed) {
+		t.Errorf("the merge: %v", err)
 	}
 }
 
