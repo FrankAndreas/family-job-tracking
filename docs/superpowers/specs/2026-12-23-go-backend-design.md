@@ -1,6 +1,6 @@
 # The job tracking backend in Go — design
 
-Date: 2026-12-23 · Size: **medium** (go-migration skill) · Status: waiting for approval
+Date: 2026-12-23 · Size: **medium** (go-migration skill) · Status: approved (2026-12-23)
 
 ## Why
 
