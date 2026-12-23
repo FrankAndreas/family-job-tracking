@@ -3,12 +3,19 @@ package api_test
 // tests/test_hub_login.py: logging in through the family hub, and the people the hub gives the app. Invented people.
 
 import (
+	"context"
+	"database/sql"
+	"errors"
+	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/frankandreas/family-hub/go/hub"
@@ -403,28 +410,45 @@ func runningRefresh(w *apitest.World, login hub.Login) (release, done func()) {
 	}
 }
 
-// releaseAfterSession lets the running refresh end a moment after the request under test has asked the hub for its
-// session, so that the request finds it running.
-func releaseAfterSession(w *apitest.World, release func()) {
-	real := w.HubClient.Transport
-	var once sync.Once
-	w.HubClient.Transport = func(path string, headers map[string]string) (int, []byte, error) {
-		if strings.HasPrefix(path, "/api/session") {
-			once.Do(func() { time.AfterFunc(200*time.Millisecond, release) })
-		}
-		return real(path, headers)
+// inBackground sends the request of who is logged in as headers say, and gives its answer when there is one.
+func inBackground(w *apitest.World, headers apitest.Headers) <-chan *apitest.Response {
+	answer := make(chan *apitest.Response, 1)
+	go func() { answer <- me(w, headers) }()
+	return answer
+}
+
+// waitsFor runs the request while the other refresh is running: it must not answer before that one has ended. For
+// synctest.Test only, where synctest.Wait returns once every other goroutine waits for something.
+func waitsFor(w *apitest.World, headers apitest.Headers, release func()) *apitest.Response {
+	w.T.Helper()
+	answer := inBackground(w, headers)
+	synctest.Wait()
+	select {
+	case r := <-answer:
+		w.T.Fatalf("answered %d %s while the other refresh was running", r.Status, r.Body)
+	default:
+	}
+	release()
+	synctest.Wait()
+	select {
+	case r := <-answer:
+		return r
+	default:
+		w.T.Fatal("no answer after the other refresh ended")
+		return nil
 	}
 }
 
 // App integration review 2026-11-07 (as in the budget app): the first requests of someone given access come together;
 // the one that finds another refreshing waits for it instead of answering "no access"
 func TestANewPersonsRequestsAtTheSameMoment(t *testing.T) {
-	w := apitest.New(t)
-	w.Hub.Add("Mia", "CHILD")
-	release, done := runningRefresh(w, hub.Login{Token: apitest.Token("Mia")})
-	defer done()
-	releaseAfterSession(w, release)
-	me(w, apitest.Bearer(apitest.Token("Mia"))).Want(200)
+	synctest.Test(t, func(t *testing.T) {
+		w := apitest.New(t)
+		w.Hub.Add("Mia", "CHILD")
+		release, done := runningRefresh(w, hub.Login{Token: apitest.Token("Mia")})
+		defer done()
+		waitsFor(w, apitest.Bearer(apitest.Token("Mia")), release).Want(200)
+	})
 }
 
 // The person's look (light themes design 2026-11-29)
@@ -507,16 +531,20 @@ func TestALookSetBackIsSeenAtOnce(t *testing.T) {
 // Another refresh was running and may have fetched the people from before the change: the skipped, forced one must not
 // count as done
 func TestASkippedForcedRefreshIsTriedAgain(t *testing.T) {
-	w := apitest.New(t)
-	headers := w.Login(admin)
-	wantTheme(t, w, headers, "aurora")
-	release, done := runningRefresh(w, hub.Login{Token: apitest.Token(admin)})
-	defer done()
-	setThemeQuietly(w, admin, "pastel")
-	w.HubClient.Forget(nil)
-	releaseAfterSession(w, release)
-	wantTheme(t, w, headers, "aurora") // skipped: the other one's answer is from before the change
-	wantTheme(t, w, headers, "pastel")
+	synctest.Test(t, func(t *testing.T) {
+		w := apitest.New(t)
+		headers := w.Login(admin)
+		wantTheme(t, w, headers, "aurora")
+		release, done := runningRefresh(w, hub.Login{Token: apitest.Token(admin)})
+		defer done()
+		setThemeQuietly(w, admin, "pastel")
+		w.HubClient.Forget(nil)
+		// Skipped: the other one's answer is from before the change
+		if got := waitsFor(w, headers, release).Want(200).JSON()["theme"]; got != "aurora" {
+			t.Errorf("theme %v, want aurora", got)
+		}
+		wantTheme(t, w, headers, "pastel")
+	})
 }
 
 // Phone and tablet: the phone's login says the look the people kept here have, the tablet's kept login an older one.
@@ -717,5 +745,128 @@ func TestAHubOutageIsLoggedWithoutTheLogin(t *testing.T) {
 		if strings.Contains(text, secret) {
 			t.Errorf("the log has %q: %s", secret, text)
 		}
+	}
+}
+
+// The header alone says outside, also when it is empty: a hub cookie is no login then.
+func TestAnEmptyTunnelHeaderIsOutsideToo(t *testing.T) {
+	w := apitest.New(t)
+	empty := apitest.Headers{"Cf-Connecting-Ip": ""}
+	wantRefusal(t, me(w, apitest.Cookie(apitest.Token(admin)), empty), 401, "not_logged_in")
+	wantRefusal(t, me(w, apitest.Bearer(apitest.Token(admin)), empty), 401, "not_logged_in")
+	me(w, apitest.Headers{"Cf-Access-Jwt-Assertion": fakehub.CloudflareToken(admin)}, empty).Want(200)
+}
+
+// As Starlette reads them.
+func TestOfTwoHubCookiesTheLastCounts(t *testing.T) {
+	w := apitest.New(t)
+	w.Hub.Add("Mia", "CHILD")
+	cookies := func(first, last string) apitest.Headers {
+		return apitest.Headers{"Cookie": "hub_session=" + apitest.Token(first) + "; hub_session=" + apitest.Token(last)}
+	}
+	for _, c := range [][2]string{{"Mia", admin}, {admin, "Mia"}} {
+		if got := me(w, cookies(c[0], c[1])).Want(200).JSON()["name"]; got != c[1] {
+			t.Errorf("%v: %v", c, got)
+		}
+	}
+}
+
+func TestAnEmptyAnswerOfTheHubChangesNobody(t *testing.T) {
+	w := apitest.New(t)
+	headers := w.Login(admin)
+	w.CreateUser("Sohn", false, nil)
+	real := w.HubClient.Transport
+	w.HubClient.Transport = func(path string, sent map[string]string) (int, []byte, error) {
+		if strings.HasSuffix(path, "/people") {
+			return http.StatusOK, []byte("[]"), nil
+		}
+		return real(path, sent)
+	}
+	if got := names(w, "/api/users", headers); !slices.Equal(got, []string{admin, "Sohn"}) {
+		t.Errorf("%v", got)
+	}
+}
+
+// After the hub failed, the next try waits 10 seconds (the clock of the bubble moves only by sleeping).
+func TestAfterTheHubFailedTheNextRefreshWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := apitest.New(t)
+		login := hub.Login{Token: apitest.Token(admin)}
+		refresh := func() (bool, error) { return w.Auth.People.Refresh(t.Context(), login, false) }
+		w.Hub.Down(true)
+		if ran, err := refresh(); !ran || !errors.Is(err, hub.ErrUnavailable) {
+			t.Fatalf("ran %v, %v", ran, err)
+		}
+		w.Hub.Down(false)
+		time.Sleep(10*time.Second - time.Nanosecond)
+		if ran, err := refresh(); ran || err != nil {
+			t.Errorf("before the 10 seconds: ran %v, %v", ran, err)
+		}
+		time.Sleep(time.Nanosecond)
+		if ran, err := refresh(); !ran || err != nil {
+			t.Errorf("after the 10 seconds: ran %v, %v", ran, err)
+		}
+	})
+}
+
+// The request that started a refresh hangs up while the hub answers: the people are written.
+func TestARefreshIsStoredThoughTheClientHungUp(t *testing.T) {
+	w := apitest.New(t)
+	ctx, hangUp := context.WithCancel(t.Context())
+	hangUp()
+	if _, err := w.Auth.People.Refresh(ctx, hub.Login{Token: apitest.Token(admin)}, true); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := w.DB.QueryRow("SELECT count(*) FROM users").Scan(&rows); err != nil || rows != 1 {
+		t.Errorf("%d people, %v", rows, err)
+	}
+}
+
+// hungUp is a body whose sender goes away as soon as it is read: the guards have passed, the write is still to come.
+type hungUp struct {
+	io.Reader
+	hangUp context.CancelFunc
+}
+
+func (b hungUp) Read(p []byte) (int, error) {
+	b.hangUp()
+	return b.Reader.Read(p)
+}
+
+func TestAChangeIsStoredThoughTheClientHungUp(t *testing.T) {
+	w := apitest.New(t)
+	w.Login(admin)
+	ctx, hangUp := context.WithCancel(t.Context())
+	defer hangUp()
+	body := hungUp{strings.NewReader(`{"email":"papa@example.ch"}`), hangUp}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/api/me", body)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+apitest.Token(admin))
+	w.Handler.ServeHTTP(httptest.NewRecorder(), req)
+	if ctx.Err() == nil {
+		t.Fatal("the client didn't hang up")
+	}
+	var email sql.NullString
+	if err := w.DB.QueryRow("SELECT email FROM users").Scan(&email); err != nil || email.String != "papa@example.ch" {
+		t.Errorf("%v, %v", email, err)
+	}
+}
+
+func TestAPersonWhoComesBackGetsTheSameRow(t *testing.T) {
+	w := apitest.New(t)
+	headers := w.Login(admin)
+	before := w.CreateUser("Sohn", false, map[string]any{"email": "sohn@example.ch", "wants_reminders": true})
+	w.RemoveFromHub("Sohn")
+	if got := names(w, "/api/users/removed", headers); !slices.Equal(got, []string{"Sohn"}) {
+		t.Fatalf("removed: %v", got)
+	}
+	w.Hub.GiveAccess("Sohn")
+	people := w.Client(headers).Get("/api/users").Want(200).List()
+	if len(people) != 2 || !maps.Equal(people[1], before) {
+		t.Errorf("%v, want %v among them", people, before)
+	}
+	if got := names(w, "/api/users/removed", headers); len(got) != 0 {
+		t.Errorf("removed: %v", got)
 	}
 }
