@@ -67,6 +67,8 @@ func serve(ctx context.Context, args []string) error {
 		return err
 	}
 	defer listener.Close() // for a start that fails; app.serve closes it itself
+	// Only now: with the port taken, another instance could be writing one
+	api.RemoveLeftUploads()
 	conn, err := db.Open(settings.DatabaseURL)
 	if err != nil {
 		return err
