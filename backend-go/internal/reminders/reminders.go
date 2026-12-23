@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -64,6 +65,9 @@ func (r *Refused) Error() string { return r.Text }
 type SendError struct{ Text string }
 
 func (e *SendError) Error() string { return e.Text }
+
+// address is what reads like an e-mail address.
+var address = regexp.MustCompile(`[^\s<>"',;:()\[\]]+@[^\s<>"',;:()\[\]]+`)
 
 var errStopping = errors.New("reminders: the app is stopping")
 
@@ -213,7 +217,8 @@ func (s *Service) RunOnce(ctx context.Context) (string, error) {
 	}
 	sendErr := s.send(ctx, to, subject, text, html)
 	if sendErr != nil {
-		slog.Error("Sending the reminder failed", "error", sendErr)
+		// Resend's reason may repeat an address
+		slog.Error("Sending the reminder failed", "error", address.ReplaceAllString(sendErr.Error(), "***"))
 		return "error", s.inTx(ctx, func(tx *q.Queries) error { return tx.SetReminderFailed(ctx, failed(now, sendErr)) })
 	}
 	return "sent", s.inTx(ctx, func(tx *q.Queries) error {

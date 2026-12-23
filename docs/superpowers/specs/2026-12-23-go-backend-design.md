@@ -231,6 +231,7 @@ The list grows with the port; each one is checked against the frontend. After ea
 - **An IPv6 address that carries an IPv4 one** (NAT64, IPv4-compatible) is only public if that one is too.
 - **A page from a server that closes the connection after it** gives a title; Python shows none (found by the proof).
 - **Titles of odd pages** may differ (a repeated meta attribute, rare charsets, non-ASCII host names).
+- **A link without a title** is logged by the kind of failure only; Python logs the link.
 
 **Dossier**
 
@@ -250,7 +251,8 @@ The list grows with the port; each one is checked against the frontend. After ea
 
 - **Resend's redirects aren't followed** (Python followed them and counted the mail as sent), no proxy is used, 20 s
   is the time in all, and the key is masked in a stored refusal. A network failure's reason is worded differently (the
-  settings page shows it). A database error during a test mail is a 500, not a 502.
+  settings page shows it). A database error during a test mail is a 500, not a 502. In the log, an e-mail address in
+  Resend's reason is masked.
 - **The export:** the ZIP container differs and has no `Range` or cache headers; a link leading out of the files folder
   is left out; a folder that can't be read is an error, not a shorter ZIP; a file from before 1980 is dated 1980.
 
