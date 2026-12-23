@@ -514,3 +514,44 @@ func TestTheStopIsGivenEightSeconds(t *testing.T) {
 		t.Errorf("stopWithin = %v, want 8s", stopWithin)
 	}
 }
+
+// serve refuses people who were never linked to the hub (db.checkLinked), so a restore of such a backup says so at once.
+func TestRestoreWarnsAboutPeopleNeverLinkedToTheHub(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		users string
+		warns bool
+	}{
+		{"none linked", `INSERT INTO users (name, is_admin, wants_reminders, is_active, email_from_hub, created_at)
+			VALUES ('Berta Beispiel', 1, 0, 1, 0, '2026-10-01 10:00:00.000000')`, true},
+		{"one linked", `INSERT INTO users (name, is_admin, wants_reminders, is_active, email_from_hub, created_at, hub_id)
+			VALUES ('Berta Beispiel', 1, 0, 1, 0, '2026-10-01 10:00:00.000000', 7)`, false},
+		{"nobody", "", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			url := environment(t)
+			conn := opened(t, url)
+			if err := db.Setup(conn); err != nil {
+				t.Fatal(err)
+			}
+			if test.users != "" {
+				if _, err := conn.Exec(test.users); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var copied bytes.Buffer
+			if err := backup([]string{"-"}, &copied); err != nil {
+				t.Fatal(err)
+			}
+			log := captureLog(t)
+			if err := restore([]string{"-"}, &copied); err != nil {
+				t.Fatalf("the restore fails: %v", err)
+			}
+			warned := strings.Contains(log.String(), "level=WARN") &&
+				strings.Contains(log.String(), "none of the database's people is linked to the family hub")
+			if warned != test.warns {
+				t.Errorf("warned %v, want %v; log: %s", warned, test.warns, log)
+			}
+		})
+	}
+}
