@@ -159,7 +159,7 @@ func (s *server) saveUploads(uploads []formValue, company string, day stored.Dat
 func (s *server) removeUploads(saved []storedUpload) {
 	for _, upload := range saved {
 		if err := s.files().Delete(upload.path); err != nil {
-			slog.Error("A file of an event that wasn't saved is left", "path", upload.path, "error", err)
+			slog.Error("A file of an event that wasn't saved is left", "error", inbound.Private(err))
 		}
 	}
 }
@@ -195,7 +195,7 @@ func (s *server) createEvent(ctx context.Context, in *struct {
 	// The files first, outside any transaction
 	saved, err := s.saveUploads(form.files, application.Company, localtime.Day(when, s.Settings.Zone))
 	if err != nil {
-		return nil, err
+		return nil, inbound.Private(err)
 	}
 	me, out := auth.From(ctx), &eventOutput{}
 	err = s.inTx(ctx, func(ctx context.Context, tx *q.Queries) error {

@@ -106,7 +106,7 @@ func serveFile(w http.ResponseWriter, r *http.Request, path, contentType, name s
 	if err == nil {
 		defer func() {
 			if err := file.Close(); err != nil {
-				slog.Warn("Closing a file failed", "error", err)
+				slog.Warn("Closing a file failed", "error", inbound.Private(err))
 			}
 		}()
 		info, err = file.Stat()

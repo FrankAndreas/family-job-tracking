@@ -57,9 +57,29 @@ func (f *Fetcher) Title(ctx context.Context, url string) *string {
 	defer cancel()
 	title, err := f.fetch(ctx, url)
 	if err != nil {
-		slog.Info("No title", "url", url, "error", err)
+		// Only the kind of the failure: the link, its host and its address can name where someone applies
+		slog.Info("No title", "kind", kind(ctx, err))
 	}
 	return title
+}
+
+func kind(ctx context.Context, err error) string {
+	var lookup *net.DNSError
+	var certificate *tls.CertificateVerificationError
+	var network *net.OpError
+	switch {
+	case ctx.Err() != nil:
+		return "timeout"
+	case errors.Is(err, errRefused):
+		return "refused"
+	case errors.As(err, &lookup):
+		return "lookup"
+	case errors.As(err, &certificate):
+		return "certificate"
+	case errors.As(err, &network):
+		return "network"
+	}
+	return "other"
 }
 
 var errRefused = errors.New("pagetitle: the link may not be fetched")
