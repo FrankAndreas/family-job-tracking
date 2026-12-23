@@ -19,6 +19,7 @@ import (
 	_ "github.com/frankandreas/family-job-tracking/backend-go/internal/apierr" // its init makes Huma's own failures answer in the contract's shape
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/auth"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/config"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/inbound"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/pagetitle"
 )
 
@@ -31,6 +32,8 @@ type Deps struct {
 	Auth *auth.Auth
 	// Titles fetches the title of a suggested link (nil: the real web); a test gives a fake one.
 	Titles *pagetitle.Fetcher
+	// MaxMailBytes is the largest mail taken (0: 25 MiB); a test makes it small.
+	MaxMailBytes int64
 	// Now is the clock of the app's rules (nil: the real one); tests fix it.
 	Now func() time.Time
 }
@@ -42,6 +45,8 @@ func NewHubClient() *hub.Client { return &hub.Client{DefaultAppKey: "jobs"} }
 type server struct {
 	Deps
 	api huma.API
+	// mail takes e-mails in and moves them
+	mail *inbound.Service
 	// routes are all of them, "GET /path"
 	routes []string
 }
@@ -86,8 +91,12 @@ func build(deps Deps) (*server, *http.ServeMux) {
 	if deps.Titles == nil {
 		deps.Titles = &pagetitle.Fetcher{}
 	}
+	if deps.MaxMailBytes == 0 {
+		deps.MaxMailBytes = maxMailBytes
+	}
 	mux := http.NewServeMux()
 	s := &server{Deps: deps}
+	s.mail = &inbound.Service{DB: deps.DB, Files: s.files(), Now: deps.Now, Zone: deps.Settings.Zone}
 	s.api = huma.NewAPI(newConfig(), recorder{humago.NewAdapter(mux, ""), &s.routes})
 	s.api.UseMiddleware(s.onlyKnownKeys)
 
@@ -104,6 +113,9 @@ func build(deps Deps) (*server, *http.ServeMux) {
 	s.dashboardRoutes()
 	s.settingsRoutes()
 	s.suggestionRoutes()
+	s.inboundRoutes()
+	s.inboxRoutes()
+	s.emailRoutes()
 	allowUnknownProperties(s.api.OpenAPI().Components.Schemas)
 
 	// Registered beside Huma, which would add the document in other versions and formats, too

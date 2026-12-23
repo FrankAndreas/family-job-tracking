@@ -1,7 +1,7 @@
 package api_test
 
 // The routes of tests/test_suggestions.py and tests/test_pagetitle.py; the rules are in internal/suggestions and
-// internal/pagetitle. The mail tests are task 6.
+// internal/pagetitle.
 
 import (
 	"context"
@@ -314,5 +314,99 @@ func TestLinksPythonCannotSplit(t *testing.T) {
 	answer := me.Post(check, map[string]any{"url": "https://[ABC"}).Want(200).JSON()
 	if !slices.Equal(duplicates(answer), []string{"suggestion https://[abc", "application Coop"}) {
 		t.Errorf("%v", answer)
+	}
+}
+
+const suggestionAddress = "bewerbungen+vorschlag@example.ch"
+
+// papa is a world that takes mails, with a parent who may send suggestions in.
+func papa(t *testing.T) (*apitest.World, *apitest.Client) {
+	t.Helper()
+	w, _, me := mailWorld(t)
+	w.CreateUser("Papa", false, map[string]any{"email": "papa@example.ch"})
+	return w, me
+}
+
+func TestMailFromAUserCreatesSuggestions(t *testing.T) {
+	w, _ := papa(t)
+	raw := apitest.BuildMail(apitest.Mail{Sender: "Papa <papa@example.ch>", To: suggestionAddress,
+		Subject: "Fwd: Lehrstelle Informatiker EFZ", Body: "Schau mal https://www.yousty.ch/x?utm_source=share"})
+	wantStatus(t, w.PostMail(raw, ""), "suggestions")
+	wantRows(t, w, "suggestions", 1)
+	got := text(t, w, `SELECT s.url || '|' || s.position || '|' || s.source || '|' || u.name
+		FROM suggestions s JOIN users u ON u.id = s.created_by`)
+	if got != "https://www.yousty.ch/x?utm_source=share|Lehrstelle Informatiker EFZ|mail|Papa" {
+		t.Errorf("%q", got)
+	}
+	wantRows(t, w, "emails", 0)
+	wantRows(t, w, "settings WHERE last_inbound_at IS NOT NULL AND last_inbound_error IS NULL", 1)
+	if files := filesOfWorld(t, w); len(files) != 0 {
+		t.Errorf("%v", files)
+	}
+}
+
+func TestMailWithSeveralLinksAndDuplicates(t *testing.T) {
+	w, me := papa(t)
+	postSuggestion(me, "https://jobs.ch/1", nil)
+	links := []string{}
+	for i := range 12 {
+		links = append(links, fmt.Sprintf("https://yousty.ch/%d", i))
+	}
+	raw := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: suggestionAddress, Subject: "Ideen",
+		Body: "https://jobs.ch/1/ " + strings.Join(links, " ")})
+	answer := w.PostMail(raw, "").Want(200).JSON()
+	if ids := answer["suggestion_ids"].([]any); len(ids) != 9 { // 10 links read, the first is a duplicate
+		t.Errorf("%v", ids)
+	}
+	// Several links: the subject says nothing about each
+	wantRows(t, w, "suggestions WHERE source = 'mail' AND position = ''", 9)
+	wantRows(t, w, "suggestions WHERE source = 'mail'", 9)
+	// Every link known already: still a suggestion mail, with none new
+	again := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: suggestionAddress, MessageID: "<2@x>",
+		Body: "https://jobs.ch/1"})
+	got := wantStatus(t, w.PostMail(again, ""), "suggestions")
+	if ids, ok := got["suggestion_ids"].([]any); !ok || len(ids) != 0 {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestHtmlOnlyMailUsesTheLinksBehindTheText(t *testing.T) {
+	w, _ := papa(t)
+	raw := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: suggestionAddress, NoBody: true,
+		HTML: `<p><a href="https://www.yousty.ch/lehrstelle/42">Lehrstelle ansehen</a></p>`})
+	wantStatus(t, w.PostMail(raw, ""), "suggestions")
+	if got := text(t, w, "SELECT url FROM suggestions"); got != "https://www.yousty.ch/lehrstelle/42" {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestBccToTheSuggestionAddressCounts(t *testing.T) {
+	w, _ := papa(t)
+	raw := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: "sohn@example.ch", Body: "https://yousty.ch/a"})
+	wantStatus(t, w.PostMail(raw, suggestionAddress), "suggestions")
+}
+
+func TestOtherSuggestionMailsLandInTheInbox(t *testing.T) {
+	for _, c := range [][2]string{{"fremd@spam.example", "https://yousty.ch/a"}, {"papa@example.ch", "Keine Links hier"}} {
+		w, _ := papa(t)
+		raw := apitest.BuildMail(apitest.Mail{Sender: c[0], To: suggestionAddress, Body: c[1]})
+		if answer := wantStatus(t, w.PostMail(raw, ""), "stored"); answer["application_id"] != nil {
+			t.Errorf("%v", answer)
+		}
+		wantRows(t, w, "suggestions", 0)
+		wantRows(t, w, "emails", 1)
+	}
+}
+
+const htmlWithUnknownCharset = "From: hr@migros.ch\r\nTo: bewerbungen@example.ch\r\nSubject: Einladung\r\nMessage-ID: <odd@migros.ch>\r\n" +
+	"MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n" +
+	"--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nGuten Tag\r\n" +
+	"--b\r\nContent-Type: text/html; charset=x-bogus\r\n\r\n<p>Guten Tag</p>\r\n--b--\r\n"
+
+func TestOddHtmlCharsetDoesNotMakeAnOrdinaryMailUnreadable(t *testing.T) {
+	w, _, _ := mailWorld(t)
+	wantStatus(t, w.PostMail([]byte(htmlWithUnknownCharset), ""), "stored")
+	if got := text(t, w, "SELECT subject || '|' || COALESCE(parse_error, 'none') FROM emails"); got != "Einladung|none" {
+		t.Errorf("%q", got)
 	}
 }

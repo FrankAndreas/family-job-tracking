@@ -1,6 +1,5 @@
 # Python tests whose Go test needs a route of a later task, one a line: tests/<file>.py::<test> — task N
 tests/test_hub_login.py::test_removed_person_gets_no_reminders — task 8
-tests/test_hub_login.py::test_suggestion_links_only_from_active_people — task 6
 tests/test_hub_login.py::test_missing_address_hint_points_to_the_hub — task 8
 tests/test_hub_login.py::test_changes_from_outside_need_the_header_for_uploads_and_deletes_too — task 7
 tests/test_settings.py::test_app_starts_without_optional_integrations — task 8
@@ -16,10 +15,3 @@ tests/test_settings.py::test_export_suggestions — task 8
 tests/test_settings.py::test_inbound_warns_about_users_without_an_address — task 8
 tests/test_settings.py::test_export_documents — task 8
 tests/test_settings.py::test_export_overview_names_the_kind_of_rejection_and_its_reason — task 8
-tests/test_inbox.py::test_deleting_the_mail_event_returns_the_mail_to_the_inbox — task 6
-tests/test_suggestions.py::test_mail_from_a_user_creates_suggestions — task 6
-tests/test_suggestions.py::test_mail_with_several_links_and_duplicates — task 6
-tests/test_suggestions.py::test_html_only_mail_uses_the_links_behind_the_text — task 6
-tests/test_suggestions.py::test_bcc_to_the_suggestion_address_counts — task 6
-tests/test_suggestions.py::test_other_suggestion_mails_land_in_the_inbox — task 6
-tests/test_suggestions.py::test_odd_html_charset_does_not_make_an_ordinary_mail_unreadable — task 6

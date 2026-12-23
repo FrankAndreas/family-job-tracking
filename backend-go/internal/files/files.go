@@ -174,7 +174,7 @@ func (s Store) Absolute(rel string) (string, error) {
 		return "", err
 	}
 	if found != root && !strings.HasPrefix(found, root+"/") {
-		return "", fmt.Errorf("files: path outside the files folder: %q", rel)
+		return "", errors.New("files: path outside the files folder")
 	}
 	return found, nil
 }
@@ -198,7 +198,7 @@ func resolve(base, name string, links int) (string, error) {
 				continue
 			}
 			if links >= 40 {
-				return "", fmt.Errorf("files: too many links in %q", name)
+				return "", errors.New("files: too many links in a path")
 			}
 			if base, err = resolve(base, target, links+1); err != nil {
 				return "", err
@@ -258,7 +258,8 @@ func (s Store) MoveDocument(rel, category string) (string, error) {
 	return s.move(rel, documentsFolder+"/"+folder, folder)
 }
 
-// Rename undoes a move: it puts the file back where it was.
+// Rename gives the file the other name, to undo a move. One that is there already is never overwritten: the error is
+// then fs.ErrExist.
 func (s Store) Rename(from, to string) error {
 	source, err := s.Absolute(from)
 	if err != nil {
@@ -268,7 +269,46 @@ func (s Store) Rename(from, to string) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(source, target)
+	// The name is taken by an empty file first, which the move then replaces
+	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+	if err != nil {
+		return err
+	}
+	if err = file.Close(); err == nil {
+		err = os.Rename(source, target)
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(target))
+	}
+	return nil
+}
+
+// PutBack moves the file from back to its old name to, or, where that is taken by now, to the next free one; it gives
+// the name the file then has, which is from where it couldn't be moved.
+func (s Store) PutBack(from, to string) (string, error) {
+	err := s.Rename(from, to)
+	if err == nil {
+		return to, nil
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return from, err
+	}
+	stem, ext := splitext(path.Base(to))
+	source, err := s.Absolute(from)
+	if err != nil {
+		return from, err
+	}
+	file, free, err := s.reserve(path.Dir(to), stem, ext)
+	if err != nil {
+		return from, err
+	}
+	if err = file.Close(); err == nil {
+		err = os.Rename(source, file.Name())
+	}
+	if err != nil {
+		return from, errors.Join(err, os.Remove(file.Name()))
+	}
+	return free, nil
 }
 
 // Delete removes a stored file; one already gone is no error.

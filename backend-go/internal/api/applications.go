@@ -23,6 +23,7 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db/q"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db/stored"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/files"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/inbound"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/pytext"
 )
 
@@ -271,17 +272,43 @@ func (s *server) applicationRoutes() {
 
 	huma.Register(s.api, s.route("delete_application", http.MethodDelete, one, "applications"),
 		func(ctx context.Context, in *ApplicationPath) (*struct{}, error) {
-			return nil, s.inTx(ctx, func(ctx context.Context, tx *q.Queries) error {
-				if _, err := storedApplication(ctx, tx, in.ApplicationID); err != nil {
-					return err
-				}
-				// The files before the rows, as Python does (spec "Python's faults")
-				if err := s.deleteApplicationFiles(ctx, tx, in.ApplicationID); err != nil {
-					return err
-				}
-				return tx.DeleteApplication(ctx, in.ApplicationID)
-			})
+			return nil, s.deleteApplication(ctx, in.ApplicationID)
 		})
+}
+
+// errHasMails: deleting it removes e-mails, so the mails' lock is needed first.
+var errHasMails = errors.New("applications: it has e-mails")
+
+// deleteApplication removes an application with its timeline and e-mails.
+func (s *server) deleteApplication(ctx context.Context, id int64) error {
+	remove := func(mails bool) error {
+		return s.inTx(ctx, func(ctx context.Context, tx *q.Queries) error {
+			if _, err := storedApplication(ctx, tx, id); err != nil {
+				return err
+			}
+			if !mails {
+				emails, err := tx.EmailsOfApplication(ctx, sql.NullInt64{Int64: id, Valid: true})
+				if err != nil {
+					return err
+				}
+				if len(emails) > 0 {
+					return errHasMails
+				}
+			}
+			// The files before the rows, as Python does (spec "Python's faults")
+			if err := s.deleteApplicationFiles(ctx, tx, id); err != nil {
+				return inbound.Private(err)
+			}
+			return tx.DeleteApplication(ctx, id)
+		})
+	}
+	err := remove(false)
+	if errors.Is(err, errHasMails) {
+		held := s.mail.Hold()
+		defer held.Release()
+		err = remove(true)
+	}
+	return err
 }
 
 // deleteApplicationFiles removes the files of the application's events and e-mails.

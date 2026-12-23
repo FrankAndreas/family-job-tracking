@@ -87,11 +87,15 @@ func decodeB(encoded []byte) []byte {
 	if n := len(encoded) % 4; n != 0 {
 		missing = "==="[:4-n]
 	}
-	padded := append(bytes.Clone(encoded), missing...)
+	padded := encoded
+	if missing != "" {
+		padded = append(bytes.Clone(encoded), missing...)
+	}
 	// base64.b64decode(validate=True): only the alphabet, padded as it should be
 	if bytes.IndexByte(padded, '\r') < 0 && bytes.IndexByte(padded, '\n') < 0 {
-		if out, err := base64.StdEncoding.DecodeString(string(padded)); err == nil {
-			return out
+		out := make([]byte, base64.StdEncoding.DecodedLen(len(padded)))
+		if n, err := base64.StdEncoding.Decode(out, padded); err == nil {
+			return out[:n]
 		}
 	}
 	if out, ok := a2b(encoded); ok {
