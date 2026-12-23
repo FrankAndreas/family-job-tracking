@@ -60,18 +60,19 @@ func (s *server) attachmentRoutes() {
 		}); err != nil {
 			return nil, err
 		}
+		// The errors are logged: without the file's name, which can name a mail's sender and attachment
 		path, err := s.files().Absolute(row.Path)
 		if err != nil {
-			return nil, err
+			return nil, inbound.Private(err)
 		}
 		info, err := os.Stat(path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
 			return nil, apierr.New(http.StatusNotFound, "Datei fehlt auf dem NAS")
 		case err != nil:
-			return nil, err
+			return nil, inbound.Private(err)
 		case !info.Mode().IsRegular():
-			return nil, fmt.Errorf("attachments: %s is no file", path)
+			return nil, fmt.Errorf("attachments: the file of %d is no file", row.ID)
 		}
 		return &huma.StreamResponse{Body: func(ctx huma.Context) {
 			r, w := humago.Unwrap(ctx)

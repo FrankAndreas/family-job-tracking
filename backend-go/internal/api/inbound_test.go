@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -14,11 +15,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/api"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/apitest"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/files"
 )
 
 // mailWorld is a world that takes mails, with the parent Admin logged in.
@@ -501,6 +504,66 @@ func TestMailThatCannotBeStored(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// fillDisk lets the disk fill up while the second file is written; the returned func gives it space again.
+func fillDisk(t *testing.T) func() {
+	t.Helper()
+	writer := files.Writer
+	restore := func() { files.Writer = writer }
+	t.Cleanup(restore)
+	written := 0
+	files.Writer = func(file *os.File) io.Writer {
+		if written++; written == 2 {
+			return fullWriter{}
+		}
+		return writer(file)
+	}
+	return restore
+}
+
+type fullWriter struct{}
+
+func (fullWriter) Write([]byte) (int, error) { return 0, syscall.ENOSPC }
+
+func TestDiskFullWhileASecondFileIsWritten(t *testing.T) {
+	w, _, _ := mailWorld(t)
+	raw := apitest.BuildMail(apitest.Mail{To: "bewerbungen@example.ch", Attachments: zeugnis()})
+	restore := fillDisk(t)
+	w.PostMail(raw, "").Want(500)
+	wantRows(t, w, "emails", 0)
+	wantRows(t, w, "attachments", 0)
+	if got := filesOfWorld(t, w); len(got) != 0 {
+		t.Errorf("files without a row: %v", got)
+	}
+	// The worker delivers it again
+	restore()
+	wantStatus(t, w.PostMail(raw, ""), "stored")
+	wantRows(t, w, "emails", 1)
+	wantRows(t, w, "attachments", 1)
+	if got := filesOfWorld(t, w); len(got) != 2 {
+		t.Errorf("%v", got)
+	}
+}
+
+// The log of a download that fails names no file: a mail's file has its sender and its name.
+func TestLogOfAFailedDownloadNamesNoFile(t *testing.T) {
+	log := logged(t)
+	w, _, me := mailWorld(t)
+	untagged(w, apitest.Mail{Attachments: zeugnis()})
+	attachment := list(inbox(me)[0]["attachments"])[0]
+	path := filepath.Join(w.FilesDir, attachment["path"].(string))
+	download := "/api/attachments/" + apitest.ID(attachment)
+	// A folder in the file's place, then a name too long to be looked at
+	if err := errors.Join(os.Remove(path), os.Mkdir(path, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	me.Get(download).Want(500)
+	w.Exec("UPDATE attachments SET path = ?", "migros-"+strings.Repeat("x", 300))
+	me.Get(download).Want(500)
+	if strings.Contains(log.String(), "Zeugnis") || strings.Contains(log.String(), "migros") {
+		t.Errorf("the log names the file: %s", log)
 	}
 }
 

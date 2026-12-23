@@ -18,7 +18,7 @@ import (
 // The limits of what is read; far beyond what mails have.
 const (
 	maxDepth       = 100      // parts in parts
-	maxParts       = 5000     // parts of a mail
+	maxParts       = 500      // parts of a mail
 	maxLines       = 20_000   // header lines of a mail
 	maxHeader      = 64 << 10 // one header that is looked into
 	maxHeaderTotal = 1 << 20  // all headers that are looked into
@@ -531,8 +531,14 @@ func (p *Part) Content() string {
 }
 
 // Original are the bytes of the message inside an attached mail, as they arrived; raw is the mail that was parsed, and
-// p one of the parts of a multipart, whose last line end belongs to the delimiter.
-func (p *Part) Original(raw []byte) []byte { return trimEOL(raw[p.start:p.end]) }
+// p one of the parts of a multipart, whose last line end belongs to the delimiter. A part that runs to the end of a
+// cut-off mail has no delimiter after it.
+func (p *Part) Original(raw []byte) []byte {
+	if p.end == len(raw) {
+		return raw[p.start:]
+	}
+	return trimEOL(raw[p.start:p.end])
+}
 
 func (p *Part) subtype() (string, string) {
 	maintype, sub, _ := strings.Cut(p.ContentType(), "/")
