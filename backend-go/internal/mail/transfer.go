@@ -139,8 +139,12 @@ func decodeQP(b []byte) []byte {
 	return out
 }
 
-// decodeUU is message._decode_uu; a broken one stays as it is. One that decodes to more bytes than it has itself is
-// over a limit: a line of one character can stand for 63 bytes, and no real attachment grows.
+// uuSlack is how much more than its own length a uuencoded body may decode to.
+const uuSlack = 64 << 10
+
+// decodeUU is message._decode_uu; a broken one stays as it is. One that decodes to much more than it has itself is
+// over a limit: a line of one character can stand for 63 bytes. A real attachment shrinks, but for lines whose blanks
+// at the end were stripped on the way, which the slack is for.
 func decodeUU(encoded []byte) []byte {
 	// Line by line, not collected first: a mail of very short lines would need hundreds of MB for that
 	next := func(rest []byte) (line, after []byte) {
@@ -177,7 +181,7 @@ func decodeUU(encoded []byte) []byte {
 		if !ok {
 			return encoded
 		}
-		if len(out)+len(decoded) > len(encoded) {
+		if len(out)+len(decoded) > len(encoded)+uuSlack {
 			limit("uuencoded data grows when decoded")
 		}
 		out = append(out, decoded...)

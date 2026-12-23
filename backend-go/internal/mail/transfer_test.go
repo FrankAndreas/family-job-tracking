@@ -39,6 +39,15 @@ func TestARealUUAttachmentIsRead(t *testing.T) {
 	}
 }
 
+// Blanks at a line's end may be stripped on the way: a line of zeros is then its length alone, and decodes to more
+// than the whole body has.
+func TestAUUAttachmentWithStrippedLinesIsRead(t *testing.T) {
+	got, err := payload([]byte("Content-Transfer-Encoding: x-uuencode\n\nbegin 644 x\nM\nM\n`\nend\n"))
+	if err != nil || !bytes.Equal(got, make([]byte, 90)) {
+		t.Errorf("%d bytes, %v", len(got), err)
+	}
+}
+
 // Lines of one character that stands for 63 bytes: 24 MB of them would be 750 MB.
 func TestAUUBodyThatGrowsIsOverALimit(t *testing.T) {
 	raw := []byte("Content-Transfer-Encoding: uuencode\n\nbegin 644 x\n" + strings.Repeat("_\n", 12<<20))
