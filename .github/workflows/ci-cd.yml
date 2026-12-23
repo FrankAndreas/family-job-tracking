@@ -23,6 +23,9 @@ jobs:
           # Registry paths must be lowercase; change these if the repository moves
           - component: backend
             image: ghcr.io/frankandreas/family-job-tracking/backend
+          # The Go backend, published beside the Python one
+          - component: backend-go
+            image: ghcr.io/frankandreas/family-job-tracking/backend-go
           - component: frontend
             image: ghcr.io/frankandreas/family-job-tracking/frontend
     steps:
