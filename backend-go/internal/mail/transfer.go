@@ -141,21 +141,27 @@ func decodeQP(b []byte) []byte {
 
 // decodeUU is message._decode_uu; a broken one stays as it is.
 func decodeUU(encoded []byte) []byte {
-	lines := splitLines(encoded)
-	i := 0
-	for ; i < len(lines); i++ {
-		if rest, ok := bytes.CutPrefix(lines[i], []byte("begin ")); ok {
-			mode, _, _ := bytes.Cut(rest, []byte(" "))
-			if len(mode) > 0 && len(bytes.Trim(mode, "01234567")) == 0 {
-				break
-			}
+	// Line by line, not collected first: a mail of very short lines would need hundreds of MB for that
+	next := func(rest []byte) (line, after []byte) {
+		line, after = nextLine(rest)
+		return bytes.TrimRight(line, "\r\n"), after
+	}
+	rest := encoded
+	for begun := false; !begun; {
+		if len(rest) == 0 {
+			return encoded
+		}
+		var line []byte
+		line, rest = next(rest)
+		if after, ok := bytes.CutPrefix(line, []byte("begin ")); ok {
+			mode, _, _ := bytes.Cut(after, []byte(" "))
+			begun = len(mode) > 0 && len(bytes.Trim(mode, "01234567")) == 0
 		}
 	}
-	if i == len(lines) {
-		return encoded
-	}
 	out := []byte{}
-	for _, line := range lines[i+1:] {
+	for len(rest) > 0 {
+		var line []byte
+		line, rest = next(rest)
 		if len(line) == 0 {
 			return encoded
 		}
@@ -203,17 +209,6 @@ func a2bUU(line []byte) ([]byte, bool) {
 		}
 	}
 	return decoded, len(bytes.Trim(line, " `\r\n")) == 0
-}
-
-// splitLines is bytes.splitlines.
-func splitLines(b []byte) [][]byte {
-	var out [][]byte
-	for len(b) > 0 {
-		line, rest := nextLine(b)
-		out = append(out, bytes.TrimRight(line, "\r\n"))
-		b = rest
-	}
-	return out
 }
 
 // joinLines is b"".join(b.splitlines()).

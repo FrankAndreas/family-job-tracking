@@ -408,3 +408,25 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+// A mail with more parts than are read is an error as a whole, never a mail with some of its attachments.
+func TestPartsLimit(t *testing.T) {
+	mail := func(attachments int) []byte {
+		return []byte("From: a@b.ch\nContent-Type: multipart/mixed; boundary=b\n\n" +
+			strings.Repeat("--b\nContent-Type: application/pdf\n\nx\n", attachments) + "--b--\n")
+	}
+	// 500 parts: the mail itself and 499 attachments
+	equal(t, "attachments", len(parse(t, mail(499), "").Attachments), 499)
+	if got, err := Parse(mail(500), "", zurich); err == nil || got != nil {
+		t.Errorf("501 parts: %v, %v", got, err)
+	}
+}
+
+func TestAttachedMailAtTheEndOfACutOffMailKeepsItsBytes(t *testing.T) {
+	inner := "From: hr@seeblick.example.com\r\nSubject: x\r\n\r\nletzte Zeile\r\n"
+	outer := "From: lea@example.ch\r\nContent-Type: multipart/mixed; boundary=o\r\n\r\n--o\r\n" +
+		"Content-Type: message/rfc822\r\n\r\n"
+	mail := parse(t, []byte(outer+inner), "")
+	equal(t, "attachments", len(mail.Attachments), 1)
+	equal(t, "content", string(mail.Attachments[0].Content), inner)
+}
