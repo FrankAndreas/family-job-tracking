@@ -1,0 +1,22 @@
+# From the budget's backend-go, c6e67bc.
+version: "2"
+sql:
+  - engine: sqlite
+    schema: internal/db/create.sql
+    queries: internal/db/queries
+    gen:
+      go:
+        package: q
+        out: internal/db/q
+        # Datetimes and dates are stored as text; stored.Time and stored.Date read and write it
+        overrides:
+          - db_type: DATETIME
+            go_type: {import: github.com/frankandreas/family-job-tracking/backend-go/internal/db/stored, type: Time}
+          - db_type: DATETIME
+            nullable: true
+            go_type: {import: github.com/frankandreas/family-job-tracking/backend-go/internal/db/stored, type: NullTime}
+          - db_type: DATE
+            go_type: {import: github.com/frankandreas/family-job-tracking/backend-go/internal/db/stored, type: Date}
+          - db_type: DATE
+            nullable: true
+            go_type: {import: github.com/frankandreas/family-job-tracking/backend-go/internal/db/stored, type: NullDate}

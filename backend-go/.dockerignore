@@ -1,0 +1,5 @@
+dev.Dockerfile
+Dockerfile
+.dockerignore
+*.db
+data/
