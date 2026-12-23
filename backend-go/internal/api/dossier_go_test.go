@@ -215,7 +215,8 @@ case "$*" in *--decrypt*Heikel*) ` + then + ` ;; esac; exec "$real" "$@"`
 			standIn(t, w, decrypt(warning("object 20/0: error reading object: std::bad_alloc")))
 		},
 		"the disk for one object": func(t *testing.T, w *apitest.World, _ map[string]any) {
-			standIn(t, w, decrypt(warning("object 20/0: error reading object: Input/output error")))
+			// As qpdf 12.2.0 says it where a read fails
+			standIn(t, w, decrypt(`eval "src=\${$(($#-1))}"; "$real" "$@"; echo "WARNING: $src (offset 276): read 128 bytes" >&2; exit 3`))
 		},
 		"a file that can't be opened": func(t *testing.T, w *apitest.World, d map[string]any) {
 			if err := os.Chmod(filepath.Join(w.FilesDir, storedPath(t, w, d)), 0); err != nil {
