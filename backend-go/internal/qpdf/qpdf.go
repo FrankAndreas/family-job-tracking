@@ -243,15 +243,23 @@ var harmless = []string{
 	"startxref was more than 1024 bytes before end of file", "operation succeeded with warnings",
 }
 
+// ofTheMachine tells whether a message, its file's path taken off, ends in one of those errors.
+func ofTheMachine(message string) bool {
+	return slices.ContainsFunc(notTheFile, func(words string) bool { return strings.HasSuffix(message, ": "+words) })
+}
+
 // said reads what qpdf says on stderr, line by line, without keeping it: a damaged file can make it say much.
 type said struct {
 	line []byte
+	// paths are the files of the run, last the last line said
+	paths []string
+	last  string
 	// lost: something was left out; machine: the failure isn't the file's; password: one is needed
 	lost, machine, password bool
 	// rebuilt: the table of the objects was made anew; trailing: much text stands behind its end; other: more was
 	// wrong than that
 	rebuilt, trailing, other bool
-	// endless: an object without its end
+	// endless: an object or a stream without its end
 	endless bool
 }
 
@@ -276,15 +284,32 @@ func (s *said) look() {
 	if line == "" {
 		return
 	}
+	s.last = line
 	has := func(words string) bool { return strings.Contains(line, words) }
 	s.lost = s.lost || slices.ContainsFunc(lost, has)
-	// "qpdf: open <path>: ..." is a file of the app's that can't be opened
-	s.machine = s.machine || slices.ContainsFunc(notTheFile, has) || strings.HasPrefix(line, "qpdf: open ")
+	// qpdf quotes a file's names as they are, spaces and line ends and all: only a warning that names a file of this
+	// run, which what is in a file doesn't know, and only its end count
+	for _, path := range s.paths {
+		if message, ok := strings.CutPrefix(line, "WARNING: "+path); ok &&
+			(strings.HasPrefix(message, ":") || strings.HasPrefix(message, " (")) {
+			s.machine = s.machine || ofTheMachine(message)
+		}
+	}
 	s.password = s.password || strings.HasSuffix(line, ": invalid password")
 	s.rebuilt = s.rebuilt || has("Attempting to reconstruct cross-reference table")
 	s.trailing = s.trailing || has("startxref was more than 1024 bytes before end of file")
 	s.other = s.other || !slices.ContainsFunc(harmless, has)
-	s.endless = s.endless || has("expected endobj")
+	s.endless = s.endless || has("expected endobj") || has("expected endstream")
+}
+
+// gaveUp tells whether the error qpdf ended with is the machine's: it is the last line it says. "qpdf: open <path>: ..."
+// is a file of the app's that can't be opened.
+func (s *said) gaveUp() bool {
+	message, ok := strings.CutPrefix(s.last, "qpdf: ")
+	for _, path := range s.paths {
+		message = strings.ReplaceAll(message, path, "")
+	}
+	return ok && (strings.HasPrefix(message, "open ") || ofTheMachine(": "+message))
 }
 
 // limited keeps at most max bytes, and ends the run when it says more.
@@ -340,6 +365,11 @@ func (r *Runner) run(ctx context.Context, dst string, args ...string) ([]byte, *
 	cmd.Dir = "/"
 	out := &limited{max: min(most, maxSaid), full: cancel}
 	warned := &said{}
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "/") {
+			warned.paths = append(warned.paths, arg)
+		}
+	}
 	cmd.Stdout, cmd.Stderr = out, warned
 	// Pdeathsig: should the app die without a word, qpdf dies too
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
@@ -379,6 +409,10 @@ func (r *Runner) run(ctx context.Context, dst string, args ...string) ([]byte, *
 				return nil, nil, err
 			}
 		}
+		// Before what is lost: qpdf goes on without an object it had no memory for, or couldn't read
+		if warned.machine {
+			return nil, nil, fmt.Errorf("%w: a warning of the machine", ErrFailed)
+		}
 		if warned.lost {
 			return nil, nil, ErrUnreadable
 		}
@@ -388,7 +422,7 @@ func (r *Runner) run(ctx context.Context, dst string, args ...string) ([]byte, *
 	// 2 is qpdf's "errors", and its word on the file unless it names something else. -1 is a signal: the memory or
 	// the file size limit, the system's kill, a crash. Anything else is prlimit's own failure, say
 	switch {
-	case code != 2 || warned.machine:
+	case code != 2 || warned.machine || warned.gaveUp():
 		return nil, nil, fmt.Errorf("%w: exit %d: %w", ErrFailed, code, err)
 	case warned.password:
 		return nil, nil, ErrPassword
