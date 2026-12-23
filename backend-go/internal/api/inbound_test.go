@@ -447,9 +447,7 @@ func TestSameMailTwiceAtOnce(t *testing.T) {
 // readOnly takes the right to write in the folder away for the test.
 func readOnly(t *testing.T, dir string) {
 	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("root writes into every folder")
-	}
+	notAsRoot(t)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -684,5 +682,13 @@ func TestRawMailIsKeptByteForByte(t *testing.T) {
 	}
 	if kind := got.Header.Get("Content-Type"); kind != "message/rfc822" {
 		t.Errorf("%q", kind)
+	}
+}
+
+// Root may write everywhere; CI and scripts/go-dev.sh run as a user
+func notAsRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into every folder")
 	}
 }

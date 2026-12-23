@@ -33,7 +33,7 @@ python_tests() {
          }' "$1"
 }
 
-# A test that is skipped or not built proves nothing. Two things are no such test: readOnly's skip for root, who may
+# A test that is skipped or not built proves nothing. Two things are no such test: notAsRoot's skip for root, who may
 # write everywhere (CI and scripts/go-dev.sh run as a user), and a build tag on a file that holds no test (mailparse's
 # time limit under the race detector).
 skips="$(grep -rnE '\.Skip(f|Now)?\(' "$root/backend-go" --include='*_test.go' \

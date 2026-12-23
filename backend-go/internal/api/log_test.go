@@ -63,9 +63,7 @@ func TestLogOfAFileThatIsLeftNamesNoFile(t *testing.T) {
 	me := w.Client(w.Login(admin))
 	app := w.CreateApplication(w.Login(admin), "Migros", nil)
 	folder = filepath.Join(w.FilesDir, "migros")
-	if os.Geteuid() == 0 {
-		t.Skip("root writes into every folder")
-	}
+	notAsRoot(t)
 	t.Cleanup(func() { _ = os.Chmod(folder, fs.ModePerm) })
 	failOn(w, "INSERT", "events")
 	me.PostForm(appPath(app)+"/events", sentForm, pdfFile("Zeugnis.pdf", "x")).Want(500)
