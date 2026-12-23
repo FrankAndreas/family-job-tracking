@@ -8,8 +8,10 @@ package apitest
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +19,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/textproto"
 	"net/url"
 	"path/filepath"
@@ -34,6 +37,7 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/auth"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/config"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/pagetitle"
 )
 
 // Admin is the parent every test starts with.
@@ -139,7 +143,11 @@ func New(t testing.TB, options ...Option) *World {
 		Clock: &Clock{}, Hub: fakehub.New(client, login.People.Forget),
 	}
 	w.Hub.Add(Admin, "PARENT")
-	deps := api.Deps{DB: conn, Settings: settings, Now: w.Clock.Now, Hub: client, Auth: login}
+	// No test reaches the real web: every name is unknown until a test gives a fake one
+	titles := &pagetitle.Fetcher{Resolve: func(context.Context, string) ([]netip.Addr, error) {
+		return nil, errors.New("apitest: no web")
+	}}
+	deps := api.Deps{DB: conn, Settings: settings, Now: w.Clock.Now, Hub: client, Auth: login, Titles: titles}
 	for _, option := range options {
 		option(&deps)
 	}

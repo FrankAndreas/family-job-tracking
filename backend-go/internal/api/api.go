@@ -19,6 +19,7 @@ import (
 	_ "github.com/frankandreas/family-job-tracking/backend-go/internal/apierr" // its init makes Huma's own failures answer in the contract's shape
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/auth"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/config"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/pagetitle"
 )
 
 // Deps is what the handlers need. Its fields come with the parts that use them.
@@ -28,6 +29,8 @@ type Deps struct {
 	// Hub is the hub's client (nil: NewHubClient), Auth the logins (nil: auth.New with it); a test gives its own.
 	Hub  *hub.Client
 	Auth *auth.Auth
+	// Titles fetches the title of a suggested link (nil: the real web); a test gives a fake one.
+	Titles *pagetitle.Fetcher
 	// Now is the clock of the app's rules (nil: the real one); tests fix it.
 	Now func() time.Time
 }
@@ -80,6 +83,9 @@ func build(deps Deps) (*server, *http.ServeMux) {
 	if deps.Auth == nil {
 		deps.Auth = auth.New(deps.DB, deps.Hub)
 	}
+	if deps.Titles == nil {
+		deps.Titles = &pagetitle.Fetcher{}
+	}
 	mux := http.NewServeMux()
 	s := &server{Deps: deps}
 	s.api = huma.NewAPI(newConfig(), recorder{humago.NewAdapter(mux, ""), &s.routes})
@@ -97,6 +103,7 @@ func build(deps Deps) (*server, *http.ServeMux) {
 	s.attachmentRoutes()
 	s.dashboardRoutes()
 	s.settingsRoutes()
+	s.suggestionRoutes()
 	allowUnknownProperties(s.api.OpenAPI().Components.Schemas)
 
 	// Registered beside Huma, which would add the document in other versions and formats, too
