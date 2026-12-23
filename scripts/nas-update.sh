@@ -123,6 +123,7 @@ old_backend="" old_frontend=""    # the images to go back to (ids); empty: not c
 new_backend="" new_frontend=""    # the images it installs (ids)
 backup=""                    # the database backup of this update
 copies=""                    # what its rollback threw away: the database as the new version left it (keep_database)
+entered=""                   # the new version may have been used since the backup: it is never put back then (note_used)
 image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null; }
 write_marker() {
     new_backend=$(image_id "$backend_image")
@@ -153,6 +154,7 @@ read_marker() {
     files_dir=$(sed -n 's/^files_dir=//p' "$marker")
     containers=$(sed -n 's/^containers=//p' "$marker")
     stopped_as=$(sed -n 's/^stopped_as=//p' "$marker" | tail -n1)
+    entered=$(sed -n 's/^entered=//p' "$marker" | tail -n1)
     old_backend=$(sed -n 's/^backend=//p' "$marker")
     old_frontend=$(sed -n 's/^frontend=//p' "$marker")
     new_backend=$(sed -n 's/^new_backend=//p' "$marker")
@@ -170,8 +172,20 @@ next_step() { mv -f "$marker" "$1" && sync && marker=$1; }
 image_from_before() { # backend|frontend <id>
     [ -z "$2" ] || echo " $1 $2 (as $(sed -n "s/^$1_name=//p" "$marker"))"
 }
+# The snapshot of the files of this update, if there is one: an undo that got far has renamed it (keep_snapshot)
+about_snapshot() {
+    local stamp=${backup##*/jobs-} folder
+    stamp=${stamp%.sqlite.gz}
+    for folder in "$BACKUP_DIR/undone-before-$stamp" "$BACKUP_DIR/jobs-$stamp.files"; do
+        [ -z "$backup" ] || [ ! -d "$folder" ] || { echo "The files as they were then: $folder. "; return; }
+    done
+}
+# What is needed to undo the update by hand
+about_update() {
+    echo "The backup from just before the update: $backup. $(about_snapshot)${copies:+$(about_copies). }The images from before:$(image_from_before backend "$old_backend")$(image_from_before frontend "$old_frontend")"
+}
 by_hand() {
-    echo "The backup from just before the update: $backup. ${copies:+$(about_copies). }The images from before:$(image_from_before backend "$old_backend")$(image_from_before frontend "$old_frontend"). Follow README_DOCKER.md, \"If the log says THE ROLLBACK FAILED TOO\"; its last step deletes $UNDO_FAILED"
+    echo "$(about_update). Follow README_DOCKER.md, \"If the log says THE ROLLBACK FAILED TOO\"; its last step deletes $UNDO_FAILED"
 }
 if [ -e "$UNDO_FAILED" ]; then
     read_marker "$UNDO_FAILED"
@@ -586,6 +600,17 @@ list_files() {
     files_in "$files_dir" "$@"
 }
 
+# An undo reads the names of the files line by line: one with a line break would stop it half way, with the app down.
+# True if there is such a file or folder; prints the folder it is in, never the name
+odd_name() {
+    local name
+    IFS= read -r -d '' name < <(cd "$files_dir" 2>/dev/null \
+        && find . -name @eaDir -prune -o -name $'*\n*' \( -type f -o -type d \) -print0) || return 1
+    name=${name#.}
+    while [[ "$name" == *$'\n'* ]]; do name=${name%/*}; done
+    echo "$files_dir$name"
+}
+
 # The names on stdin that aren't among those in $1 (as a "file": thousands of names are too long for an argument)
 not_among() { awk 'NR == FNR { there[$0] = 1; next } !($0 in there)' <(printf '%s\n' "$1") -; }
 # And those that are
@@ -730,11 +755,22 @@ put_back() {
 # How many files of the snapshot are nowhere in the files folder any more. One under another name is the same file still
 # (the family assigns a mail, and its files move): it is found by its inode, which a hard link shares
 count_gone() { # <snapshot> <names there now>
-    local name there gone=0
+    local name there new candidate gone=0
     there=$(cd "$files_dir" 2>/dev/null && ! linked_files && find . -name @eaDir -prune -o -type f -exec stat -c %i {} +)
+    # Where the snapshot is a full copy, a moved file has no inode in common with it: it is found by its content, among
+    # the names that weren't there then
+    new=$(printf '%s\n' "$2" | not_among "$(files_in "$1")")
     while IFS= read -r name; do
         [ -n "$name" ] || continue
-        grep -qx "$(stat -c %i "$1/$name")" <<<"$there" || gone=$((gone + 1))
+        ! grep -qx "$(stat -c %i "$1/$name")" <<<"$there" || continue
+        while IFS= read -r candidate; do
+            [ -z "$candidate" ] || ! cmp -s "$1/$name" "$files_dir/$candidate" || break
+        done <<<"$new"
+        if [ -n "$candidate" ]; then
+            new=$(grep -vxF -- "$candidate" <<<"$new")    # it stands for one file only
+        else
+            gone=$((gone + 1))
+        fi
     done < <(files_in "$1" | not_among "$2")
     echo "$gone"
 }
@@ -840,7 +876,7 @@ give_up() {
 # next run does the whole undo again
 stop_undo() {
     docker_is_there || without_docker "$1"
-    fail "$1. THE UNDO STOPPED: $2 (reason in $LOG_FILE). The database is not changed and no file file is lost, but $(backend_state). Free disk space or remove the cause, then run nas-update.sh again: it finishes the undo (README_DOCKER.md, \"Rolling back an update\")"
+    fail "$1. THE UNDO STOPPED: $2 (reason in $LOG_FILE). The database is not changed and no file is lost, but $(backend_state). Free disk space or remove the cause, then run nas-update.sh again: it finishes the undo (README_DOCKER.md, \"Rolling back an update\")"
 }
 
 # Keeps the database as the new version left it, before the backup replaces it: the family may have used it. A
@@ -899,11 +935,12 @@ stop_backend() { # <why the update is undone>
     [ -z "$backend_cid" ] || note_stop
 }
 # Keeps the marker's time: what was copied since the update began is found by it
-note_stop() {
-    { cp -p "$marker" "$BACKUP_DIR/.marker" && echo "stopped_as=$(start_of "$backend_cid")" >> "$BACKUP_DIR/.marker" \
+note() { # <line>: added to the marker, whose time stays
+    { cp -p "$marker" "$BACKUP_DIR/.marker" && echo "$1" >> "$BACKUP_DIR/.marker" \
         && touch -r "$marker" "$BACKUP_DIR/.marker" && mv -f "$BACKUP_DIR/.marker" "$marker" && sync; } 2>>"$LOG_FILE" \
-        || log "Cannot note in $marker that the backend is stopped"
+        || log "Cannot note in $marker: $1"
 }
+note_stop() { note "stopped_as=$(start_of "$backend_cid")"; }
 start_of() { docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$1" 2>/dev/null; }
 
 # The database and the files back to what they were before the update. What the new version left is kept first
@@ -924,6 +961,8 @@ roll_back() {
         fail "$1; no previous version to go back to${backup:+ (database backup: $backup)}"
     fi
     docker_is_there || without_docker "$1"
+    [ -z "$old_backend" ] || ! was_used \
+        || keep_everything "$1" "something was entered since the update began (the frontend's log shows it), which the backup from before doesn't have"
     log "$1: rolling back"
     # Not installed again the next night
     echo "$new_backend $new_frontend" > "$REFUSED"
@@ -946,6 +985,60 @@ roll_back() {
     # From here on the family may write to the old database again: it must not be restored a second time
     next_step "$UNDONE" || give_up "$1; $marker can't be renamed"
     start_old_version "$1"
+}
+
+# True if something was written through the frontend, the only way in, since the backup: its log has a request that
+# changes something and was answered with success. Then the backup is no longer all there is
+entries_since_backup() {
+    local cid since
+    [ -n "$old_backend" ] && [ -n "$backup" ] || return 1
+    cid=$(container_of frontend) && [ -n "$cid" ] || return 1
+    since=$(stat -c %Y "$backup" 2>/dev/null) || return 1
+    docker logs --since "$since" "$cid" 2>/dev/null \
+        | grep -E '"(POST|PUT|PATCH|DELETE) /api/[^"]*" 2[0-9][0-9] ' >/dev/null
+}
+
+# Once seen, it is noted in the marker: a frontend that is made anew has an empty log, and the backend may not answer later
+note_used() {
+    [ -n "$entered" ] || note "entered=yes"
+    entered=yes
+}
+# True if the new version may have been used
+was_used() {
+    [ -n "$entered" ] || { entries_since_backup && note_used; }
+}
+
+# Nothing is undone, so that nothing is lost: all stays as it is, with its marker, and someone has to look
+keep_everything() { # <why the update was to be undone> <why nothing is restored>
+    docker_is_there || without_docker "$1"
+    save_logs
+    fail "$1. NOTHING IS RESTORED: $2. The database and the files stay as they are, with everything entered since; $(backend_state). $(about_update). Look at $LOG_FILE and README_DOCKER.md, \"If the log says NOTHING IS RESTORED\""
+}
+
+# The new backend is healthy, only the app isn't: it may have been used, so its database is not touched. The frontend
+# from before, if the update changed it, may lead to it
+keep_new_backend() { # <why the update was to be undone>
+    note_used
+    if [ -n "$old_frontend" ] && docker tag "$old_frontend" "$frontend_image" 2>>"$LOG_FILE" \
+        && compose up -d --no-deps frontend >>"$LOG_FILE" 2>&1 && wait_healthy; then
+        echo "$new_backend $new_frontend" > "$REFUSED"
+        keep_snapshot 2>>"$LOG_FILE"
+        update_is_over
+        fail "$1, but the backend is healthy, so it may have been used: Nothing is restored. The new backend stays, with the frontend from before, and they work together. $(about_update)"
+    fi
+    keep_everything "$1" "the backend is healthy, so it may have been used, and the frontend doesn't lead to it ($status)"
+}
+
+# True if the backend's container has the image that the update installs, in place of another
+new_backend_is_there() {
+    [ -n "$old_backend" ] && [ -n "$backend_cid" ] && [ "$(docker inspect -f '{{.Image}}' "$backend_cid" 2>/dev/null)" = "$new_backend" ]
+}
+
+# True if the backend from before is in use after the update stopped it: the update only ever starts the new one, so a
+# person has started it, and may have used it
+old_version_used() {
+    [ "$old_backend" != "$new_backend" ] && started_since_the_stop \
+        && [ "$(docker inspect -f '{{.Image}}' "$backend_cid" 2>/dev/null)" = "$old_backend" ]
 }
 
 # True if the backend runs, or has run, since an undo stopped it: only a person starts it then
@@ -981,7 +1074,7 @@ start_new_version() {
 # Finishes an update that was cut off (a power cut, a kill). Before any pull: the images' names must still be those of that
 # update, and a newer version must not take a database that a broken one may have changed
 finish_cut_off_update() {
-    local image healthy="" cid why="An update was cut off, and the new version isn't healthy"
+    local image up healthy="" cid why="An update was cut off, and the new version isn't healthy"
     if [ -e "$STOPPING" ]; then
         read_marker "$STOPPING"
         log "An update was cut off before the new version started, so nothing was changed: starting the app again"
@@ -1007,6 +1100,7 @@ finish_cut_off_update() {
             ! wait_healthy || leave_as_it_is
             # Only the backend's own health says whether it may have been used
             if backend_answers; then
+                note_used
                 # So that the command below starts the frontend from before, not perhaps the new one that doesn't work
                 [ -z "$old_frontend" ] || docker tag "$old_frontend" "$frontend_image" 2>>"$LOG_FILE" \
                     || log "FAILED: $frontend_image can't be given back to the version from before"
@@ -1015,9 +1109,22 @@ finish_cut_off_update() {
         fi
     else
         read_marker "$STARTED"
+        if old_version_used; then
+            keep_snapshot 2>>"$LOG_FILE"
+            update_is_over || exit 1
+            log "An update was cut off, and the version from before was started since then: it stays, with what was entered. Nothing is restored (the backup from just before the cut: $backup). The update is made anew"
+            return 0
+        fi
+        # Asked now: "compose up" may make a new frontend, whose log is empty
+        was_used
         log "An update was cut off while the new version was being started: starting it and waiting for it"
-        if start_new_version && wait_healthy; then healthy=yes; fi
+        up=yes
+        start_new_version || up=""
         find_containers    # they may have been made just now
+        # "compose up" may fail while the new backend is there already: it is started and asked all the same
+        if [ -z "$up" ] && new_backend_is_there; then start_app; fi
+        status="docker compose can't start it"
+        if { [ -n "$up" ] || new_backend_is_there; } && wait_healthy; then healthy=yes; fi
         if [ -n "$healthy" ]; then
             cid=$backend_cid
             [ -n "$old_backend" ] || cid=$frontend_cid    # the update was only for the frontend
@@ -1033,6 +1140,7 @@ finish_cut_off_update() {
             return "$over"
         fi
         save_logs
+        ! { new_backend_is_there && backend_answers; } || keep_new_backend "$why"
     fi
     for image in $old_backend $old_frontend; do
         image_id "$image" >/dev/null || give_up "$why; the image from before is gone"
@@ -1055,6 +1163,8 @@ install_update() {
         # so the backend is stopped first and the backup made once more, from the old image
         log "Stopping the backend; don't switch anything off now (up to $(( HEALTH_TIMEOUT / 30 + 1 )) minutes)"
         docker stop "$backend_cid" >>"$LOG_FILE" 2>&1 || not_updating "the backend can't be stopped"
+        # A backend from before that is started after this was started by hand, and may have been used
+        [ -z "$marker" ] || note_stop
         make_backup "$backup" || { about_journal; not_updating "database backup failed"; }
         take_snapshot 2>>"$LOG_FILE" || not_updating "no snapshot of the files in $files_dir can be made"
     fi
@@ -1140,7 +1250,7 @@ else
     has_database=yes
     if [ -z "$(probed database_is)" ]; then
         has_database=no
-        # Then files without a database are a slip in compose.yaml: the app would delete them
+        # Then files without a database are a slip in compose.yaml: the app would start anew, and show none of them
         if [ -n "$(probed has_files)" ] || [ -n "$(find data/files -name @eaDir -prune -o -type f -print 2>/dev/null | head -n1)" ]; then
             fail "there are files but no database at $(probed database) (as compose.yaml's backend sees it): look at $compose_file, nothing is started"
         fi
@@ -1228,6 +1338,7 @@ old_frontend=$kept
 # A rollback must be able to reach the files; better not to update than to find out then
 if [ -n "$old_backend" ]; then
     list_files >/dev/null 2>>"$LOG_FILE" || not_updating "the files folder of the backend can't be read"
+    ! odd=$(odd_name) || not_updating "a file or folder in $odd has a line break in its name, which an undo couldn't bring back: rename it there (\"ls -l\" shows such a name on two lines), then run nas-update.sh again"
 fi
 
 protected install_update

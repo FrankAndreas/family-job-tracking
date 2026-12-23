@@ -312,6 +312,8 @@ when its backup goes. So:
 
 - a file you delete in the app stays on the disk for about a week longer (in the snapshot);
 - a backup of the NAS that includes `db-backups/` may store the files several times: leave it out, or expect that;
+- a file that is edited in place over the network (opened in `data/files` through a share and saved there) changes in
+  the hard-linked copies too, the one from before Go included;
 - where the NAS can't make hard links (`data/` on another volume than the app folder), each snapshot is a **full
   copy**, and at least five are kept: keep free five times what `data/files` takes (`sudo du -sh data/files`). The log
   says so when it happens;
@@ -336,6 +338,10 @@ To get such a file into the app again, copy it out of `db-backups/` (root only) 
 from your computer: `sudo cp db-backups/undone-files-<time>/<folder>/<name> /volume1/<your share>/` and
 `sudo chmod 644 /volume1/<your share>/<name>`.
 
+**It never puts an older database over one that was used.** If something was saved through the new version before the
+app failed, or the new backend is healthy and only the app around it isn't, nothing is restored: see [If the log says
+`NOTHING IS RESTORED`](#if-the-log-says-nothing-is-restored).
+
 **If the log says `THE UNDO STOPPED`** (the copies couldn't be made, e.g. the disk is full, `compose.yaml` names other
 data, or the files folder was replaced by a link): the database is not changed and nothing is lost, but the app is
 stopped. Remove the cause, then run the script again; it finishes the undo. Don't start the app yourself: a healthy app
@@ -349,8 +355,8 @@ doesn't start: look at `sudo docker logs jobs-backend`.
 
 #### If the log says `THE ROLLBACK FAILED TOO`
 
-Also for `an earlier update couldn't be undone`. The message names the backup from just before the update and the
-images from before. Do these steps in this order, and delete nothing else. (For a second instance, use its folder and
+Also for `an earlier update couldn't be undone`. The message names the backup from just before the update, the files
+as they were then (`db-backups/…`, if a snapshot of them was made) and the images from before. Do these steps in this order, and delete nothing else. (For a second instance, use its folder and
 container names.)
 
 1. **Turn off** the nightly task.
@@ -377,12 +383,71 @@ container names.)
    sudo docker-compose up -d
    sudo docker restart jobs-frontend
    ```
-6. Check the app, then delete the file that holds the updates back:
+6. Check the app. If files are missing and the message names the files as they were then, put them back as in [Putting
+   a copy back](#putting-a-copy-back). Then delete the file that holds the updates back:
    ```bash
    cd /volume1/docker/family-jobs
    sudo rm db-backups/UNDO-FAILED.txt
    ```
 7. **Turn on** the nightly task again.
+
+#### If the log says `NOTHING IS RESTORED`
+
+The update failed, but the new version may have been used since the backup, so putting that backup back could lose what
+was entered. The script notes that in its file of this update and keeps to it. Everything stays as it is, and each nightly run looks again: once the backend is healthy and the frontend
+leads to it, the run finishes by itself.
+
+1. Look why: `sudo cat logs/update.log`, `sudo docker logs jobs-backend`, `sudo docker logs jobs-frontend`.
+2. If the cause can be removed (a full disk, a setting in `.env` or `compose.yaml`), remove it and run the script again.
+3. If the backend works and only the frontend doesn't, make the frontend anew, then run the script again:
+   ```bash
+   cd /volume1/docker/family-jobs
+   sudo docker-compose up -d --no-deps --force-recreate frontend
+   ```
+4. To go back instead, and **give up what was entered since the update began**: turn off the nightly task, then do steps
+   2 and 3 of [the failed rollback](#if-the-log-says-the-rollback-failed-too), put the database and the files that the
+   message names back as in [Putting a copy back](#putting-a-copy-back), and then:
+   ```bash
+   cd /volume1/docker/family-jobs
+   sudo docker-compose up -d
+   sudo docker restart jobs-frontend
+   sudo sh -c 'rm -f db-backups/UPDATE-*.txt'
+   ```
+   Check the app. Turn the task on again once a fixed version is published: the next run would install the same one.
+
+#### Putting a copy back
+
+For a database copy (`db-backups/….sqlite.gz`: the backup `jobs-<time>`, `undone-<time>` or `before-go`) and, if there
+is one, the folder with the files of the same moment (`jobs-<time>.files`, `undone-before-<time>` or `before-go-files`).
+It **replaces** what the app has now; what is replaced is kept in `db-backups/replaced-<time>.db` and
+`db-backups/replaced-files-<time>/`. For `undone-<time>.sqlite.gz`, the database as a new version left it, put only the
+database back: its files are still in `data/files`.
+
+The database (write the copy's name in the second line):
+```bash
+cd /volume1/docker/family-jobs
+copy=db-backups/COPY_OF_THE_DATABASE.sqlite.gz
+sudo docker stop jobs-backend
+sudo cp -p data/jobs.db db-backups/replaced-$(date +%Y%m%d-%H%M%S).db
+sudo sh -c "cp -p data/jobs.db data/restored.db &&
+    gunzip -c '$copy' > data/restored.db &&
+    rm -f data/jobs.db-journal data/jobs.db-wal data/jobs.db-shm &&
+    mv data/restored.db data/jobs.db"
+sudo docker start jobs-backend
+sudo docker restart jobs-frontend
+```
+
+The files (write the folder's name in the second line):
+```bash
+cd /volume1/docker/family-jobs
+folder=db-backups/FOLDER_WITH_THE_FILES
+sudo docker stop jobs-backend
+sudo sh -c "test -d '$folder' &&
+    { [ ! -e data/files ] || mv data/files db-backups/replaced-files-$(date +%Y%m%d-%H%M%S); } &&
+    cp -a '$folder' data/files"
+sudo docker start jobs-backend
+sudo docker restart jobs-frontend
+```
 
 ## Trying the Go backend
 
@@ -411,19 +476,22 @@ other one stays as it is until you do the same there, with its folder and contai
    If it says `FAILED`, stop here and tick the task again.
 
    **At once, keep a copy from before Go**, which no nightly run deletes (the other backups are gone after about a
-   week). On the NAS; the app is stopped for the moment of the copy, and the files are hard links that take no room. If
-   `db-backups/before-go-files` exists from an earlier try, rename it first (else the copy goes inside it):
+   week). On the NAS; the app is stopped for the moment of the copy, and the files are hard links that take no room. A
+   copy from an earlier try is never written over, so it stays the one from before Go has run:
    ```bash
    cd /volume1/docker/family-jobs
    sudo docker stop jobs-backend
-   sudo cp -al data/files db-backups/before-go-files
-   sudo sh -c 'cp "$(ls -1t db-backups/jobs-*.sqlite.gz | head -n1)" db-backups/before-go.sqlite.gz'
+   sudo sh -c 'if [ -e db-backups/before-go.sqlite.gz ] || [ -e db-backups/before-go-files ]; then
+           echo "There is a copy from before Go already: it stays as it is"
+       else
+           if [ -d data/files ]; then cp -al data/files db-backups/before-go-files; fi
+           cp "$(ls -1t db-backups/jobs-*.sqlite.gz | head -n1)" db-backups/before-go.sqlite.gz
+       fi'
    sudo docker start jobs-backend
    sudo docker restart jobs-frontend
    ```
-   *You see:* `sudo ls db-backups` lists `before-go-files` and `before-go.sqlite.gz`, and the app is back. (`cp` says
-   `No such file or directory` for `data/files` if no file was ever uploaded: that is fine.) Delete both when the trial
-   is over.
+   *You see:* `sudo ls db-backups` lists `before-go.sqlite.gz` and `before-go-files` (the latter only if a file was ever
+   uploaded), and the app is back. Delete both when the trial is over.
 4. **Edit `compose.yaml` on the NAS.** The switch is one line, in the `backend:` part:
    ```yaml
        image: ghcr.io/frankandreas/family-job-tracking/backend-go:latest
@@ -500,12 +568,21 @@ Change the image line in `compose.yaml` back to `ghcr.io/frankandreas/family-job
 *You see:* `Updating: backend` and `Update complete, backend healthy`. Python goes on with everything entered with Go:
 going back by the image name **puts no older database in**.
 
+Only if the data itself went wrong under Go: go back by the image name as above, turn off the nightly task, and put
+`before-go.sqlite.gz` and `before-go-files` back as in [Putting a copy back](#putting-a-copy-back). Everything entered
+since that copy is then gone from the app (it is kept in `db-backups/replaced-…`). Turn the task on again.
+
 ### Old backups
 
 A database from before the family hub (PINs, no logins at the hub) can't be used by the Go backend: it refuses to start
 (`none of the database's people is linked to the family hub`), and the script goes back to Python. To use such a
-backup: restore it with the **Python** image (`…/backend:latest`, the last one published), start it and **log in there
-once**, which links the people to the hub. Then switch to Go.
+backup, give it to the **Python** image first:
+
+1. Turn off the nightly task. Make sure the app runs Python: the image line in `compose.yaml` ends in
+   `/backend:latest`, and if you had to change it, run the script once ([The way back](#the-way-back)).
+2. Put the old database back as in [Putting a copy back](#putting-a-copy-back). The Python backend updates it when it
+   starts.
+3. **Log in there once**, which links the people to the hub. Then turn the task on again, and switch to Go if you like.
 
 ## A second, separate instance
 
