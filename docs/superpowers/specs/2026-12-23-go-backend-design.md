@@ -274,6 +274,7 @@ Each gets its own PR after the port:
 8. A file **moved or deleted while an export runs** can be missing from the ZIP.
 9. `wants_reminders: null` in one's own account is a **500** (the page never sends it).
 10. A **form that ends inside a file** but has the announced length is saved without that file and without an error.
+11. A **reminder time from 23:46 on** can be skipped every day: the check runs every 15 minutes and "due" ends at midnight.
 
 ## Results of the proof (2026-12-23)
 
