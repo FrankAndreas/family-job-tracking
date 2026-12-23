@@ -89,6 +89,69 @@ func TestAWrongCountOfThePageTree(t *testing.T) {
 	}
 }
 
+// A disk that is full: the real qpdf writes a cut-off file, says nothing and exits 0. Here the writes fail the same
+// way, at a file size limit whose signal is ignored.
+func TestAFullDiskIsNoFaultOfTheFile(t *testing.T) {
+	r := &qpdf.Runner{Command: standIn(t, `trap '' XFSZ; exec qpdf "$@"`), MaxOutput: 600}
+	if pages, err := prepare(t, r, apitest.Pages(3)); !errors.Is(err, qpdf.ErrFailed) || errors.Is(err, qpdf.ErrUnreadable) {
+		t.Errorf("the copy: %d pages, %v", pages, err)
+	}
+	out := filepath.Join(t.TempDir(), "out.pdf")
+	if err := r.Merge(t.Context(), out, []string{write(t, "a.pdf", apitest.Pages(3))}); !errors.Is(err, qpdf.ErrFailed) {
+		t.Errorf("the merge: %v", err)
+	}
+}
+
+func TestWhoseFaultItIs(t *testing.T) {
+	for script, want := range map[string]error{
+		`echo "WARNING: x" >&2; echo "qpdf: x.pdf: unable to find trailer" >&2; exit 2`: qpdf.ErrUnreadable,
+		`echo "qpdf: /x.pdf: invalid password" >&2; exit 2`:                             qpdf.ErrPassword,
+		`echo "qpdf: std::bad_alloc" >&2; exit 2`:                                       qpdf.ErrFailed,
+		`echo "qpdf: open /x.pdf: Permission denied" >&2; exit 2`:                       qpdf.ErrFailed,
+		`echo "qpdf: x: Too many open files" >&2; exit 2`:                               qpdf.ErrFailed,
+		`echo "qpdf: write: No space left on device" >&2; exit 2`:                       qpdf.ErrFailed,
+		`kill -KILL $$`: qpdf.ErrFailed,
+		`exit 1`:        qpdf.ErrFailed,
+		`exit 0`:        qpdf.ErrFailed, // nothing written
+	} {
+		if _, err := prepare(t, &qpdf.Runner{Command: standIn(t, script)}, apitest.Pages(1)); !errors.Is(err, want) {
+			t.Errorf("%s: %v, want %v", script, err, want)
+		}
+	}
+}
+
+// damaged are PDFs that qpdf would hand on with blank pages: the table of objects made anew, and what was in an object
+// stream, or a page's content, is gone.
+func TestATableMadeAnew(t *testing.T) {
+	texts := []string{"eins", "zwei", "drei"}
+	objects := apitest.Qpdf(t, apitest.PDF(texts...), "--object-streams=generate")
+	plain := string(apitest.PDF(texts...))
+	// One byte less, there: every offset behind it is wrong, and qpdf hands on three pages of which one says nothing
+	const damaged = 804
+	at := strings.Index(string(objects), "stream\n") + damaged
+	for name, data := range map[string][]byte{
+		"object streams, one byte missing": append(append([]byte{}, objects[:at]...), objects[at+1:]...),
+		"an object that is not found":      []byte(strings.Replace(plain, "\n7 0 obj", "\n7 0 obx", 1)),
+		"a key that is none":               []byte(strings.Replace(plain, "/Contents 7", "\x00Contents 7", 1)),
+		"a key without its value":          []byte(strings.Replace(plain, "/Contents 7 0 R", "/Contents 7 0 R /X", 1)),
+		"an object without its end":        []byte(strings.Replace(plain, "endobj\n3 0 obj", "endobj3 0 obj", 1)),
+	} {
+		if pages, err := prepare(t, &qpdf.Runner{}, data); !errors.Is(err, qpdf.ErrUnreadable) {
+			t.Errorf("%s: %d pages, %v", name, pages, err)
+		}
+	}
+	behind := append(append([]byte{}, objects...), strings.Repeat("x", 5000)...)
+	if pages, err := prepare(t, &qpdf.Runner{}, behind); err != nil || pages != 3 {
+		t.Errorf("object streams with text behind the end: %d pages, %v", pages, err)
+	}
+	// The name of the object streams, written with #xx
+	hidden := []byte(strings.Replace(string(objects), "/ObjStm", "/Obj#53tm", 1))
+	at = strings.Index(string(hidden), "stream\n") + damaged
+	if pages, err := prepare(t, &qpdf.Runner{}, append(hidden[:at:at], hidden[at+1:]...)); !errors.Is(err, qpdf.ErrUnreadable) {
+		t.Errorf("a hidden name: %d pages, %v", pages, err)
+	}
+}
+
 // What qpdf would repair by leaving a page or its content out is not read.
 func TestADamagedFileThatLosesSomething(t *testing.T) {
 	full := apitest.Pages(3)
@@ -133,7 +196,7 @@ func TestTimeOutputAndDiskAreBounded(t *testing.T) {
 		"warns and crashes": {Command: standIn(t, "kill -SEGV $$"), Timeout: time.Minute},
 	} {
 		out := filepath.Join(t.TempDir(), "out.pdf")
-		if err := r.Merge(t.Context(), out, []string{write(t, "a.pdf", apitest.Pages(1))}); !errors.Is(err, qpdf.ErrUnreadable) {
+		if err := r.Merge(t.Context(), out, []string{write(t, "a.pdf", apitest.Pages(1))}); !errors.Is(err, qpdf.ErrFailed) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if info, err := os.Stat(out); err == nil && info.Size() > 1<<16 {
@@ -146,7 +209,8 @@ func TestTimeOutputAndDiskAreBounded(t *testing.T) {
 	// Its address space is bounded, and the files it writes
 	seen := filepath.Join(t.TempDir(), "limits")
 	r := &qpdf.Runner{Command: standIn(t, "cat /proc/$$/limits > "+seen)}
-	if err := r.Merge(t.Context(), "/nowhere", []string{"/nothing"}); err != nil {
+	// It writes nothing
+	if err := r.Merge(t.Context(), "/nowhere", []string{"/nothing"}); !errors.Is(err, qpdf.ErrFailed) {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(seen)
@@ -158,21 +222,12 @@ func TestTimeOutputAndDiskAreBounded(t *testing.T) {
 	}
 }
 
-// A disk that is full is not the document's fault: an error, not a document left out.
-func TestAFullDiskIsNoFaultOfTheFile(t *testing.T) {
-	r := &qpdf.Runner{Command: standIn(t, `case "$1" in --requires*) exit 2 ;; esac
-echo "qpdf: write: No space left on device" >&2; exit 2`)}
-	if _, err := prepare(t, r, apitest.Pages(1)); err == nil || errors.Is(err, qpdf.ErrUnreadable) {
-		t.Error(err)
-	}
-}
-
 func TestQpdfGetsNoSecrets(t *testing.T) {
 	t.Setenv("RESEND_API_KEY", "invented-key")
 	t.Setenv("INBOUND_SECRET", "invented-secret")
 	seen := filepath.Join(t.TempDir(), "env")
 	r := &qpdf.Runner{Command: standIn(t, `tr '\0' '\n' < /proc/$$/environ > `+seen)}
-	if err := r.Merge(t.Context(), "/nowhere", []string{"/nothing"}); err != nil {
+	if err := r.Merge(t.Context(), "/nowhere", []string{"/nothing"}); !errors.Is(err, qpdf.ErrFailed) {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(seen)

@@ -40,6 +40,23 @@ func faults(next http.Handler) http.Handler {
 type faultWriter struct {
 	http.ResponseWriter
 	written, fault bool
+	// own: the handler's 500 is an answer of its own, with a detail for the user
+	own bool
+}
+
+// keepAnswer lets the 500 that is written to w next stay as the handler writes it.
+func keepAnswer(w http.ResponseWriter) {
+	for {
+		if f, ok := w.(*faultWriter); ok {
+			f.own = true
+			return
+		}
+		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		w = wrapped.Unwrap()
+	}
 }
 
 func (f *faultWriter) WriteHeader(status int) {
@@ -48,7 +65,7 @@ func (f *faultWriter) WriteHeader(status int) {
 	}
 	// An informational status is not the answer yet
 	f.written = status >= http.StatusOK
-	if status != http.StatusInternalServerError {
+	if status != http.StatusInternalServerError || f.own {
 		f.ResponseWriter.WriteHeader(status)
 		return
 	}

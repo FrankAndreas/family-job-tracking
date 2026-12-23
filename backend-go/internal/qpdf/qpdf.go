@@ -13,10 +13,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,9 +40,11 @@ const (
 var (
 	// ErrPassword: the file needs a password.
 	ErrPassword = errors.New("qpdf: the file needs a password")
-	// ErrUnreadable: qpdf can't read the file, not whole, or not within its limits.
+	// ErrUnreadable is the file's fault: qpdf can't read it, or only with something lost.
 	ErrUnreadable = errors.New("qpdf: unreadable")
-	errStopped    = errors.New("qpdf: the app is stopping")
+	// ErrFailed is not the file's fault: a limit of time, memory or output, the disk, a signal. Another try may work.
+	ErrFailed  = errors.New("qpdf: the run failed")
+	errStopped = errors.New("qpdf: the app is stopping")
 )
 
 // Runner runs qpdf. The zero value has the usual limits.
@@ -71,7 +76,8 @@ func (r *Runner) Stop() {
 func kill(group int) { _ = syscall.Kill(-group, syscall.SIGKILL) }
 
 // Prepare writes a copy of the PDF at src to dst, decrypted when the empty password opens it, and counts the pages that
-// are in it. ErrPassword when it needs a password; ErrUnreadable when it can't be read, or only with something lost.
+// are in it. ErrPassword when it needs a password; ErrUnreadable when it can't be read, or only with something lost;
+// ErrFailed when this run failed and the file may be fine.
 func (r *Runner) Prepare(ctx context.Context, src, dst string) (int, error) {
 	src, err := filepath.Abs(src)
 	if err != nil {
@@ -81,29 +87,78 @@ func (r *Runner) Prepare(ctx context.Context, src, dst string) (int, error) {
 		return 0, err
 	}
 	// pypdf refuses a file without an end, which is one that was cut off
-	if ok, err := ended(src); err != nil || !ok {
-		return 0, errors.Join(ErrUnreadable, err)
-	}
-	// 0: a password is needed; 2: not encrypted (or no PDF at all); 3: the empty password opens it
-	_, code, err := r.run(ctx, []int{0, 2, 3}, "--requires-password", src)
+	ok, err := ended(src)
 	switch {
 	case err != nil:
-		return 0, err
-	case code == 0:
-		return 0, ErrPassword
+		return 0, ours("the file can't be read", err)
+	case !ok:
+		return 0, ErrUnreadable
 	}
-	if _, _, err := r.run(ctx, success, "--deterministic-id", "--decrypt", src, dst); err != nil {
+	// --stream-data=preserve: qpdf would make an empty stream an invalid compressed one, where Poppler stops
+	_, warned, err := r.run(ctx, dst, "--deterministic-id", "--stream-data=preserve", "--decrypt", src, dst)
+	if err != nil {
 		return 0, err
+	}
+	// An object that doesn't end where it should, in a table made anew: it took the next one with it, a page's font say
+	if warned.rebuilt && warned.endless {
+		return 0, ErrUnreadable
+	}
+	// A table of the objects that qpdf had to make anew has no objects of object streams, whose pages come out blank.
+	// Only text behind the file's end costs nothing.
+	if warned.rebuilt && !(warned.trailing && !warned.other) {
+		switch streams, err := hasObjectStreams(src); {
+		case err != nil:
+			return 0, ours("the file can't be read", err)
+		case streams:
+			return 0, ErrUnreadable
+		}
 	}
 	return r.Pages(ctx, dst)
 }
 
-// success are the codes of a run that did its work: 3 is success with warnings.
-var success = []int{0, 3}
+// ours is an ErrFailed with what it was; the path in an error of a file is left out.
+func ours(what string, err error) error {
+	var path *fs.PathError
+	if errors.As(err, &path) {
+		err = path.Err
+	}
+	return fmt.Errorf("%w: %s: %w", ErrFailed, what, err)
+}
+
+// objectStream is the name /ObjStm, also where its letters are written as #xx. The dictionary of an object stream is
+// never itself inside a stream nor encrypted, so it stands in the file's bytes.
+var objectStream = regexp.MustCompile(`/(O|#4[fF])(b|#62)(j|#6[aA])(S|#53)(t|#74)(m|#6[dD])`)
+
+func hasObjectStreams(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	return objectStream.Match(data), err
+}
+
+// whole tells whether qpdf's output is all there: it writes "%%EOF" last, and says nothing and exits 0 when the disk
+// is full.
+func whole(path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return ours("the output can't be read", err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return ours("the output can't be read", err)
+	}
+	tail := make([]byte, min(info.Size(), 64))
+	if _, err := file.ReadAt(tail, info.Size()-int64(len(tail))); err != nil && err != io.EOF {
+		return ours("the output can't be read", err)
+	}
+	if !bytes.HasSuffix(bytes.TrimRight(tail, " \t\r\n"), []byte("%%EOF")) {
+		return fmt.Errorf("%w: the output was cut off", ErrFailed)
+	}
+	return nil
+}
 
 // Pages counts the pages of the PDF, by walking through them: what the file says of their number doesn't count.
 func (r *Runner) Pages(ctx context.Context, path string) (int, error) {
-	out, _, err := r.run(ctx, success, "--show-pages", path)
+	out, _, err := r.run(ctx, "", "--show-pages", path)
 	if err != nil {
 		return 0, err
 	}
@@ -118,7 +173,7 @@ func (r *Runner) Pages(ctx context.Context, path string) (int, error) {
 
 // Merge writes the pages of the parts, in their order, to dst. Bookmarks are not carried over.
 func (r *Runner) Merge(ctx context.Context, dst string, parts []string) error {
-	args := []string{"--deterministic-id", "--empty", "--pages"}
+	args := []string{"--deterministic-id", "--stream-data=preserve", "--empty", "--pages"}
 	for _, part := range parts {
 		path, err := filepath.Abs(part)
 		if err != nil {
@@ -130,7 +185,7 @@ func (r *Runner) Merge(ctx context.Context, dst string, parts []string) error {
 	if err != nil {
 		return err
 	}
-	_, _, err = r.run(ctx, success, append(args, "--", dst)...)
+	_, _, err = r.run(ctx, dst, append(args, "--", dst)...)
 	return err
 }
 
@@ -169,15 +224,35 @@ var lost = []string{
 	"unexpected EOF",
 	"treating stream as empty",
 	"giving up on reading object",
+	"not found in file after regenerating cross reference table",
+	// A damaged dictionary: what its last key stood for is dropped
+	"using null as value for last key",
+	// The same: a key that is none, and what belonged to it under another name
+	"inserting key /QPDFFake",
 }
 
-// disk are the errors of the machine, not of the file.
-var disk = []string{"No space left on device", "Disk quota exceeded", "Read-only file system", "Input/output error"}
+// notTheFile are the errors of the machine and its limits.
+var notTheFile = []string{
+	"std::bad_alloc", "Cannot allocate memory", "out of memory", "Too many open files", "No space left on device",
+	"Disk quota exceeded", "Read-only file system", "Input/output error",
+}
+
+// harmless are the lines of a table made anew only because text stands behind the file's end.
+var harmless = []string{
+	"file is damaged", "can't find startxref", "Attempting to reconstruct cross-reference table",
+	"startxref was more than 1024 bytes before end of file", "operation succeeded with warnings",
+}
 
 // said reads what qpdf says on stderr, line by line, without keeping it: a damaged file can make it say much.
 type said struct {
-	line       []byte
-	lost, disk bool
+	line []byte
+	// lost: something was left out; machine: the failure isn't the file's; password: one is needed
+	lost, machine, password bool
+	// rebuilt: the table of the objects was made anew; trailing: much text stands behind its end; other: more was
+	// wrong than that
+	rebuilt, trailing, other bool
+	// endless: an object without its end
+	endless bool
 }
 
 // Write implements io.Writer.
@@ -198,12 +273,18 @@ func (s *said) Write(p []byte) (int, error) {
 func (s *said) look() {
 	line := string(s.line)
 	s.line = s.line[:0]
-	for _, words := range lost {
-		s.lost = s.lost || strings.Contains(line, words)
+	if line == "" {
+		return
 	}
-	for _, words := range disk {
-		s.disk = s.disk || strings.Contains(line, words)
-	}
+	has := func(words string) bool { return strings.Contains(line, words) }
+	s.lost = s.lost || slices.ContainsFunc(lost, has)
+	// "qpdf: open <path>: ..." is a file of the app's that can't be opened
+	s.machine = s.machine || slices.ContainsFunc(notTheFile, has) || strings.HasPrefix(line, "qpdf: open ")
+	s.password = s.password || strings.HasSuffix(line, ": invalid password")
+	s.rebuilt = s.rebuilt || has("Attempting to reconstruct cross-reference table")
+	s.trailing = s.trailing || has("startxref was more than 1024 bytes before end of file")
+	s.other = s.other || !slices.ContainsFunc(harmless, has)
+	s.endless = s.endless || has("expected endobj")
 }
 
 // limited keeps at most max bytes, and ends the run when it says more.
@@ -220,18 +301,19 @@ func (l *limited) Write(p []byte) (int, error) {
 	if int64(l.buf.Len()+len(p)) > l.max {
 		l.over = true
 		l.full()
-		return 0, ErrUnreadable
+		return 0, ErrFailed
 	}
 	return l.buf.Write(p)
 }
 
-// run is one run of qpdf, in the slot: it waits for it or leaves with ctx's error. An exit code that is not of ok, a
-// limit that was hit and a warning of something lost are ErrUnreadable.
-func (r *Runner) run(ctx context.Context, ok []int, args ...string) ([]byte, int, error) {
+// run is one run of qpdf, in the slot: it waits for it or leaves with ctx's error. dst is the file it writes ("" for
+// none), which must then be whole. A limit that was hit and the machine's failures are ErrFailed; qpdf's errors and a
+// warning of something lost are ErrUnreadable.
+func (r *Runner) run(ctx context.Context, dst string, args ...string) ([]byte, *said, error) {
 	select {
 	case slot <- struct{}{}:
 	case <-ctx.Done():
-		return nil, 0, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 	defer func() { <-slot }()
 	// A tool that isn't there is the app's mistake, not the file's
@@ -241,7 +323,7 @@ func (r *Runner) run(ctx context.Context, ok []int, args ...string) ([]byte, int
 	}
 	path, err := exec.LookPath(command)
 	if err != nil {
-		return nil, 0, fmt.Errorf("qpdf: %w", err)
+		return nil, nil, fmt.Errorf("qpdf: %w", err)
 	}
 	timeout, most := r.Timeout, r.MaxOutput
 	if timeout == 0 {
@@ -267,7 +349,7 @@ func (r *Runner) run(ctx context.Context, ok []int, args ...string) ([]byte, int
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := r.start(cmd); err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	err = cmd.Wait()
 	group := cmd.Process.Pid
@@ -281,29 +363,37 @@ func (r *Runner) run(ctx context.Context, ok []int, args ...string) ([]byte, int
 	code := cmd.ProcessState.ExitCode()
 	switch {
 	case stopped:
-		return nil, code, errStopped
+		return nil, nil, errStopped
 	case ctx.Err() != nil:
-		return nil, code, ctx.Err()
-	case out.over || limit.Err() != nil:
-		return nil, code, ErrUnreadable
-	case warned.disk:
-		return nil, code, errors.New("qpdf: the disk can't be written or read")
+		return nil, nil, ctx.Err()
+	case out.over:
+		return nil, nil, fmt.Errorf("%w: it said too much", ErrFailed)
+	case limit.Err() != nil:
+		return nil, nil, fmt.Errorf("%w: it took too long", ErrFailed)
 	}
-	for _, good := range ok {
-		if code == good {
-			if warned.lost {
-				return nil, code, ErrUnreadable
+	// 0 is success, 3 success with warnings
+	if code == 0 || code == 3 {
+		// First: what is cut off can't be judged
+		if dst != "" {
+			if err := whole(dst); err != nil {
+				return nil, nil, err
 			}
-			// A wait for output that stayed open is no matter: qpdf itself succeeded
-			return out.buf.Bytes(), code, nil
 		}
+		if warned.lost {
+			return nil, nil, ErrUnreadable
+		}
+		// A wait for output that stayed open is no matter: qpdf itself succeeded
+		return out.buf.Bytes(), warned, nil
 	}
-	// 2 is qpdf's "errors", -1 a signal: the memory or the file size limit, or a crash. Anything else is not qpdf's
-	// word on the file (prlimit's own failure, say)
-	if code == 2 || code == -1 {
-		return nil, code, ErrUnreadable
+	// 2 is qpdf's "errors", and its word on the file unless it names something else. -1 is a signal: the memory or
+	// the file size limit, the system's kill, a crash. Anything else is prlimit's own failure, say
+	switch {
+	case code != 2 || warned.machine:
+		return nil, nil, fmt.Errorf("%w: exit %d: %w", ErrFailed, code, err)
+	case warned.password:
+		return nil, nil, ErrPassword
 	}
-	return nil, code, fmt.Errorf("qpdf: exit %d: %w", code, err)
+	return nil, nil, ErrUnreadable
 }
 
 // start starts the run and notes it, so that Stop finds it.
@@ -314,7 +404,7 @@ func (r *Runner) start(cmd *exec.Cmd) error {
 		return errStopped
 	}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("qpdf: %w", err)
+		return ours("it can't be started", err)
 	}
 	if r.running == nil {
 		r.running = map[int]bool{}
