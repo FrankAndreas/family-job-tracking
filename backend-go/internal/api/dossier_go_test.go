@@ -4,6 +4,8 @@ package api_test
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/frankandreas/family-hub/go/pictures"
 
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/apitest"
 )
@@ -179,4 +183,115 @@ func TestEqualPositionsAreSpread(t *testing.T) {
 	b := uploaded(t, admins, titled("B", ""))
 	w.Exec("UPDATE documents SET position = 0")
 	wantValues(t, move(t, admins, b, "up"), "B", "A")
+}
+
+// A document that fails for no fault of its own stays listed in the preview, and no dossier without it is downloaded.
+func TestAFailureThatIsNotTheDocumentsFault(t *testing.T) {
+	decrypt := func(then string) string {
+		return `for last; do :; done
+case "$*" in *--decrypt*Heikel*) ` + then + ` ;; esac; exec "$real" "$@"`
+	}
+	for name, breaks := range map[string]func(*testing.T, *apitest.World, map[string]any){
+		"time limit": func(t *testing.T, w *apitest.World, _ map[string]any) {
+			standIn(t, w, decrypt("exec sleep 60"))
+			w.Dossier.Runner.Timeout = 2 * time.Second
+		},
+		"memory": func(t *testing.T, w *apitest.World, _ map[string]any) {
+			standIn(t, w, decrypt(`echo "qpdf: std::bad_alloc" >&2; exit 2`))
+		},
+		"a signal": func(t *testing.T, w *apitest.World, _ map[string]any) { standIn(t, w, decrypt("kill -KILL $$")) },
+		"output limit": func(t *testing.T, w *apitest.World, _ map[string]any) {
+			standIn(t, w, decrypt(`exec yes > "$last"`))
+			w.Dossier.Runner.MaxOutput = 1 << 20
+		},
+		"a full disk": func(t *testing.T, w *apitest.World, _ map[string]any) {
+			// The real qpdf, whose writes fail: it says nothing and exits 0
+			standIn(t, w, decrypt(`trap '' XFSZ; exec prlimit --fsize=300 -- "$real" "$@"`))
+		},
+		"too many open files": func(t *testing.T, w *apitest.World, _ map[string]any) {
+			standIn(t, w, decrypt(`echo "qpdf: x: Too many open files" >&2; exit 2`))
+		},
+		"a file that can't be opened": func(t *testing.T, w *apitest.World, d map[string]any) {
+			if err := os.Chmod(filepath.Join(w.FilesDir, storedPath(t, w, d)), 0); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, admins := signedIn(t)
+			addPDF(t, admins, "ok.pdf", apitest.Pages(1), "OK")
+			breaks(t, w, addPDF(t, admins, "h.pdf", apitest.Pages(2), "Heikel"))
+			wantNotMade(t, admins, "Heikel")
+		})
+	}
+	for name, breaks := range map[string]func(*testing.T, *apitest.World, map[string]any){
+		"a conversion that fails": func(_ *testing.T, w *apitest.World, _ map[string]any) {
+			w.Dossier.Fit = func(context.Context, string, pictures.FitOptions) ([]byte, error) {
+				return nil, errors.New("libvips: out of order")
+			}
+		},
+		"a photo that can't be opened": func(t *testing.T, w *apitest.World, d map[string]any) {
+			if err := os.Chmod(filepath.Join(w.FilesDir, storedPath(t, w, d)), 0); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, admins := signedIn(t)
+			addPDF(t, admins, "ok.pdf", apitest.Pages(1), "OK")
+			photo := add(t, admins, "h.png", apitest.PNG(t, apitest.Picture(40, 30, nil)), "image/png", "", "Heikel")
+			breaks(t, w, photo)
+			wantNotMade(t, admins, "Heikel")
+		})
+	}
+}
+
+func wantNotMade(t *testing.T, c *apitest.Client, title string) {
+	t.Helper()
+	info := preview(t, c)
+	if !slices.Equal(info.titles(), []string{"OK"}) || len(info.Skipped) != 1 || info.Skipped[0].Title != title ||
+		info.Skipped[0].Reason != "konnte gerade nicht verarbeitet werden" {
+		t.Errorf("preview %+v", info)
+	}
+	got := download(c)
+	want := `"` + title + `" konnte nicht ins Dossier aufgenommen werden. ` +
+		`Versuche es nochmals oder nimm die Unterlage aus dem Dossier.`
+	if got.Status != 500 || got.Header.Get("Content-Type") != "application/json" || got.Detail() != want {
+		t.Errorf("download %d %v %s", got.Status, got.Header, got.Body)
+	}
+}
+
+// The file's own fault: left out in both, with its reason.
+func TestTheDocumentsOwnFaultLeavesItOut(t *testing.T) {
+	_, admins := signedIn(t)
+	addPDF(t, admins, "ok.pdf", apitest.Pages(1), "OK")
+	addPDF(t, admins, "l.pdf", apitest.Encrypted(t, apitest.Pages(1), "geheim", "geheim"), "Gesperrt")
+	addPDF(t, admins, "x.pdf", []byte("%PDF-1.4 kaputt %%EOF"), "Kaputt")
+	add(t, admins, "f.jpg", []byte("kein Foto"), "image/jpeg", "", "Foto")
+	info := preview(t, admins)
+	reasons := map[string]string{}
+	for _, skipped := range info.Skipped {
+		reasons[skipped.Title] = skipped.Reason
+	}
+	want := map[string]string{
+		"Gesperrt": "passwortgeschützt", "Kaputt": "PDF nicht lesbar", "Foto": "Bild zu gross oder nicht lesbar",
+	}
+	if !maps.Equal(reasons, want) {
+		t.Errorf("%v", reasons)
+	}
+	if got := sizes(t, download(admins).Want(200).Body); len(got) != 1 {
+		t.Errorf("%d pages", len(got))
+	}
+}
+
+// A merge that fails belongs to no document: a plain 500 in both.
+func TestAFailedMergeIsAPlain500(t *testing.T) {
+	w, admins := signedIn(t)
+	addPDF(t, admins, "ok.pdf", apitest.Pages(1), "OK")
+	standIn(t, w, `case "$*" in *--empty*) echo "qpdf: std::bad_alloc" >&2; exit 2 ;; esac; exec "$real" "$@"`)
+	for _, path := range []string{"/api/documents/dossier", "/api/documents/dossier.pdf"} {
+		if got := admins.Get(path); got.Status != 500 || string(got.Body) != "Internal Server Error" {
+			t.Errorf("%s: %d %s", path, got.Status, got.Body)
+		}
+	}
 }

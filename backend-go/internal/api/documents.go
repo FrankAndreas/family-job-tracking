@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -517,6 +518,12 @@ func (s *server) documentRoutes() {
 		if err != nil {
 			return nil, err
 		}
+		// A dossier that lacks a document for no fault of the document's isn't sent: it could go to a company like that
+		if i := slices.IndexFunc(result.Skipped, func(x dossier.Skipped) bool { return x.Failed }); i >= 0 {
+			title := result.Skipped[i].Title
+			result.Close()
+			return notMade(title)
+		}
 		if result.Path == "" {
 			result.Close()
 			return nil, apierr.New(http.StatusNotFound, "Keine Unterlage kann ins Dossier")
@@ -600,6 +607,22 @@ func (s *server) documentRoutes() {
 			serveFile(w, r, path, row.ContentType, row.Filename, dossier.Kind(row.ContentType, row.Filename) != "")
 		}}, nil
 	})
+}
+
+// notMade is the 500 of a download that names the document that couldn't be processed.
+func notMade(title string) (*huma.StreamResponse, error) {
+	body, err := json.Marshal(map[string]string{"detail": `"` + title + `" konnte nicht ins Dossier aufgenommen ` +
+		`werden. Versuche es nochmals oder nimm die Unterlage aus dem Dossier.`})
+	if err != nil {
+		return nil, err
+	}
+	return &huma.StreamResponse{Body: func(ctx huma.Context) {
+		_, w := humago.Unwrap(ctx)
+		keepAnswer(w)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write(body)
+	}}, nil
 }
 
 // fileResponses describe an answer that is a file: without a schema.

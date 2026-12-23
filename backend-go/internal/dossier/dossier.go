@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -31,6 +32,8 @@ const (
 	reasonPassword = "passwortgeschützt"
 	reasonPDF      = "PDF nicht lesbar"
 	reasonImage    = "Bild zu gross oder nicht lesbar"
+	// reasonFailed: not the document's fault
+	reasonFailed = "konnte gerade nicht verarbeitet werden"
 )
 
 // Kind is "pdf", "image", or "" if it can't go into the dossier; by type, else by extension (phones send HEIC as
@@ -69,6 +72,8 @@ type Skipped struct {
 	ID     int64  `json:"id"`
 	Title  string `json:"title"`
 	Reason string `json:"reason"`
+	// Failed: it is not the document's fault, and it may work another time. A dossier without it must not be sent.
+	Failed bool `json:"-"`
 }
 
 // Result is a dossier. Close removes its file.
@@ -154,11 +159,19 @@ func (b *Builder) Build(ctx context.Context, documents []Document) (result *Resu
 		}
 		part := filepath.Join(work, strconv.Itoa(i)+".pdf")
 		pages, reason, err := b.add(ctx, d, part)
-		if err != nil {
+		failed := errors.Is(err, errFailed) || errors.Is(err, qpdf.ErrFailed)
+		if failed {
+			slog.Error("A document of the dossier couldn't be processed", "id", d.ID, "error", err)
+			reason = reasonFailed
+		} else if err != nil {
 			return result, err
 		}
 		if reason != "" {
-			result.Skipped = append(result.Skipped, Skipped{ID: d.ID, Title: d.Title, Reason: reason})
+			// At once: it may be what filled the disk
+			if err := os.Remove(part); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				slog.Warn("A temporary file of a dossier is left", "error", err)
+			}
+			result.Skipped = append(result.Skipped, Skipped{ID: d.ID, Title: d.Title, Reason: reason, Failed: failed})
 			continue
 		}
 		parts = append(parts, part)
@@ -190,7 +203,24 @@ func (b *Builder) Build(ctx context.Context, documents []Document) (result *Resu
 // gone tells whether there is no file at the path.
 func gone(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) }
 
-// add puts the document's pages into the file part, or says why it can't go in.
+// errFailed is a failure that is not the document's: of the app's own files, or of the photo's conversion.
+var errFailed = errors.New("dossier: the document couldn't be processed")
+
+// failed is an errFailed with what it was; the path in an error of a file is left out.
+func failed(err error) error {
+	var path *fs.PathError
+	var link *os.LinkError
+	switch {
+	case errors.As(err, &path):
+		err = path.Err
+	case errors.As(err, &link):
+		err = link.Err
+	}
+	return fmt.Errorf("%w: %w", errFailed, err)
+}
+
+// add puts the document's pages into the file part, or says why it can't go in: a reason where that is the file's
+// fault, else the error.
 func (b *Builder) add(ctx context.Context, d Document, part string) (pages int, reason string, err error) {
 	kind := Kind(d.ContentType, d.Filename)
 	if kind == "" {
@@ -205,7 +235,7 @@ func (b *Builder) add(ctx context.Context, d Document, part string) (pages int, 
 		return 0, ReasonMissing, nil
 	}
 	if err != nil {
-		return 0, "", fmt.Errorf("dossier: document %d: %w", d.ID, errors.Unwrap(err))
+		return 0, "", failed(err)
 	}
 	if kind == "pdf" {
 		pages, err = b.Runner.Prepare(ctx, path, part)
@@ -214,7 +244,6 @@ func (b *Builder) add(ctx context.Context, d Document, part string) (pages int, 
 		pages, err = 1, b.photoPage(ctx, photoKey{path, info.ModTime().UnixNano(), info.Size()}, part)
 		reason = reasonImage
 	}
-	var own *ownError
 	switch {
 	case ctx.Err() != nil:
 		return 0, "", ctx.Err()
@@ -229,20 +258,29 @@ func (b *Builder) add(ctx context.Context, d Document, part string) (pages int, 
 	}
 	switch {
 	case errors.Is(err, qpdf.ErrPassword):
-		return 0, reasonPassword, nil
-	case errors.Is(err, qpdf.ErrUnreadable):
-	case kind == "pdf", errors.As(err, &own):
+		reason = reasonPassword
+	case errors.Is(err, qpdf.ErrUnreadable), errors.Is(err, pictures.ErrUnreadable):
+	default:
 		return 0, "", err
 	}
 	slog.Info("A document of the dossier can't be read", "id", d.ID)
 	return 0, reason, nil
 }
 
-// ownError is a failure of the app's own files, never the photo's fault.
-type ownError struct{ err error }
-
-func (e *ownError) Error() string { return "dossier: a temporary file: " + e.err.Error() }
-func (e *ownError) Unwrap() error { return e.err }
+// readWhole reads the file to its end: an error of the disk or of opening it shows here, not as a broken picture.
+func readWhole(path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	// A folder where the file should be is no picture, and no failure
+	if info, err := file.Stat(); err != nil || info.IsDir() {
+		return err
+	}
+	_, err = io.Copy(io.Discard, file)
+	return err
+}
 
 // photoPage puts the photo's page into the file part, converting the photo once while it is unchanged. The part is a
 // link of its own, so the page stays when the cache lets it go.
@@ -250,10 +288,13 @@ func (b *Builder) photoPage(ctx context.Context, key photoKey, part string) erro
 	if found, err := b.cached(key, part); found || err != nil {
 		return err
 	}
+	if err := readWhole(key.path); err != nil {
+		return failed(err)
+	}
 	fit, most := b.Fit, b.MaxPixels
 	if fit == nil {
 		if err := pictures.Start(); err != nil {
-			return &ownError{err}
+			return failed(err)
 		}
 		fit = pictures.Fit
 	}
@@ -264,15 +305,18 @@ func (b *Builder) photoPage(ctx context.Context, key photoKey, part string) erro
 		Formats:   []pictures.Format{pictures.JPEG, pictures.PNG, pictures.WebP, pictures.GIF, pictures.HEIC},
 		MaxPixels: most, Width: pageWidth, Height: pageHeight, Quality: jpegQuality,
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, pictures.ErrUnreadable):
 		return err
+	case err != nil:
+		return failed(err)
 	}
 	page, err := pagePDF(jpeg)
 	if err != nil {
-		return err
+		return failed(err)
 	}
 	if err := os.WriteFile(part, page, 0o600); err != nil {
-		return &ownError{err}
+		return failed(err)
 	}
 	return b.keep(key, part)
 }
@@ -292,7 +336,7 @@ func (b *Builder) cached(key photoKey, part string) (bool, error) {
 		b.pages = slices.Delete(b.pages, i, i+1)
 		return false, nil
 	case err != nil:
-		return false, &ownError{err}
+		return false, failed(err)
 	}
 	return true, nil
 }
@@ -309,7 +353,7 @@ func (b *Builder) keep(key photoKey, part string) error {
 	// Left by an earlier run without Fresh, say
 	_ = os.Remove(file)
 	if err := os.Link(part, file); err != nil {
-		return &ownError{err}
+		return failed(err)
 	}
 	b.pages = append(b.pages, cachedPage{key, file})
 	if len(b.pages) > maxPages {

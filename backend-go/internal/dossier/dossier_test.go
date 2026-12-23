@@ -281,15 +281,22 @@ func TestRealShapesSurviveTheMerge(t *testing.T) {
 	turned[4] = strings.Replace(turned[4], "/Contents", "/Rotate 90 /Contents", 1)
 	w.add("turned.pdf", apitest.Objects(turned))
 
+	// A page with an empty content stream between two that draw
+	empty := apitest.Document("Davor")
+	empty[4] = strings.Replace(empty[4], "/Contents 5 0 R", "/Contents [5 0 R 20 0 R 21 0 R]", 1)
+	empty[20] = "<< /Length 0 >>\nstream\n\nendstream"
+	empty[21] = apitest.Stream("BT /F1 24 Tf 72 650 Td (Danach) Tj ET", "")
+	w.add("empty.pdf", apitest.Objects(empty))
+
 	pdf := w.pdf()
 	text := strings.Join(strings.Fields(string(run(t, pdf, "pdftotext"))), " ")
-	for _, want := range []string{"Lebenslauf", "Gezeichnet", "Ausgefuellt", "Quer", "Gedreht"} {
+	for _, want := range []string{"Lebenslauf", "Gezeichnet", "Ausgefuellt", "Quer", "Gedreht", "Davor", "Danach"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is not in %q", want, text)
 		}
 	}
-	info := string(run(t, pdf, "pdfinfo", "-f", "1", "-l", "6"))
-	for _, want := range []string{`Pages: +6`, `Page +5 size: +842 x 595`, `Page +6 rot: +90`, `Form: +AcroForm`} {
+	info := string(run(t, pdf, "pdfinfo", "-f", "1", "-l", "7"))
+	for _, want := range []string{`Pages: +7`, `Page +5 size: +842 x 595`, `Page +6 rot: +90`, `Form: +AcroForm`} {
 		if !regexp.MustCompile(want).MatchString(info) {
 			t.Errorf("%s is not in %s", want, info)
 		}
@@ -372,10 +379,13 @@ func TestHostilePDFs(t *testing.T) {
 	reasons := map[string]string{}
 	for _, skipped := range got.Skipped {
 		reasons[skipped.Title] = skipped.Reason
+		if ours := skipped.Title == "sleeps.pdf" || skipped.Title == "endless.pdf"; skipped.Failed != ours {
+			t.Errorf("%s: failed %v", skipped.Title, skipped.Failed)
+		}
 	}
 	want := map[string]string{
 		"locked.pdf": "passwortgeschützt", "cut.pdf": "PDF nicht lesbar", "junk.pdf": "PDF nicht lesbar",
-		"sleeps.pdf": "PDF nicht lesbar", "endless.pdf": "PDF nicht lesbar",
+		"sleeps.pdf": "konnte gerade nicht verarbeitet werden", "endless.pdf": "konnte gerade nicht verarbeitet werden",
 	}
 	if fmt.Sprint(reasons) != fmt.Sprint(want) || len(got.Parts) != 1 || got.Pages != 1 {
 		t.Errorf("parts %+v, skipped %v", got.Parts, reasons)
@@ -404,6 +414,29 @@ func TestAFailedMergeIsAnError(t *testing.T) {
 			t.Errorf("%s: %+v", name, result)
 		}
 		wantEmpty(t, w, 0)
+	}
+}
+
+// The part of a document that is left out goes at once: it may be what filled the disk.
+func TestThePartOfASkippedDocumentGoesAtOnce(t *testing.T) {
+	w := newWorld(t)
+	w.add("a.pdf", apitest.Pages(1))
+	w.add("b.pdf", apitest.Pages(1))
+	real, err := exec.LookPath("qpdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := filepath.Join(t.TempDir(), "seen")
+	stand := filepath.Join(t.TempDir(), "qpdf")
+	script := "#!/bin/sh\nfor last; do :; done\ncase \"$*\" in\n*--decrypt*a.pdf*) echo half > \"$last\"; exit 2 ;;\n" +
+		"*--decrypt*b.pdf*) ls \"$(dirname \"$last\")\" > " + seen + " ;;\nesac\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(stand, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.builder.Runner.Command = stand
+	w.build()
+	if left, err := os.ReadFile(seen); err != nil || len(left) != 0 {
+		t.Errorf("left %q %v", left, err)
 	}
 }
 
