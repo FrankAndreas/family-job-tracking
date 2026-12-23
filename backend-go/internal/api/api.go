@@ -14,7 +14,10 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"github.com/frankandreas/family-hub/go/hub"
+
 	_ "github.com/frankandreas/family-job-tracking/backend-go/internal/apierr" // its init makes Huma's own failures answer in the contract's shape
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/auth"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/config"
 )
 
@@ -22,22 +25,65 @@ import (
 type Deps struct {
 	DB       *sql.DB
 	Settings config.Settings
+	// Hub is the hub's client (nil: NewHubClient), Auth the logins (nil: auth.New with it); a test gives its own.
+	Hub  *hub.Client
+	Auth *auth.Auth
 	// Now is the clock of the app's rules (nil: the real one); tests fix it.
 	Now func() time.Time
 }
 
+// NewHubClient is the job tracking's hub client: its app key at the hub is "jobs" unless HUB_APP_KEY says otherwise
+// (hub.py).
+func NewHubClient() *hub.Client { return &hub.Client{DefaultAppKey: "jobs"} }
+
 type server struct {
 	Deps
 	api huma.API
+	// routes are all of them, "GET /path"
+	routes []string
+}
+
+// handle registers a route beside Huma, the only way to do so.
+func (s *server) handle(mux *http.ServeMux, pattern string, handler http.HandlerFunc) {
+	s.routes = append(s.routes, pattern)
+	mux.HandleFunc(pattern, handler)
+}
+
+// recorder notes the routes Huma registers, the hidden ones of its document too.
+type recorder struct {
+	huma.Adapter
+	routes *[]string
+}
+
+func (r recorder) Handle(op *huma.Operation, handler func(huma.Context)) {
+	*r.routes = append(*r.routes, op.Method+" "+op.Path)
+	r.Adapter.Handle(op, handler)
 }
 
 // New returns the API handler.
 func New(deps Deps) http.Handler {
+	s, mux := build(deps)
+	return s.handler(mux)
+}
+
+// handler is what answers a request: the routes of mux, and around them what holds for every path.
+func (s *server) handler(mux *http.ServeMux) http.Handler { return faults(unmatched(mux)) }
+
+// build is the server with all its routes on mux.
+func build(deps Deps) (*server, *http.ServeMux) {
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
+	if deps.Hub == nil {
+		deps.Hub = NewHubClient()
+	}
+	if deps.Auth == nil {
+		deps.Auth = auth.New(deps.DB, deps.Hub)
+	}
 	mux := http.NewServeMux()
-	s := &server{Deps: deps, api: huma.NewAPI(newConfig(), humago.NewAdapter(mux, ""))}
+	s := &server{Deps: deps}
+	s.api = huma.NewAPI(newConfig(), recorder{humago.NewAdapter(mux, ""), &s.routes})
+	s.api.UseMiddleware(s.onlyKnownKeys)
 
 	huma.Register(s.api, huma.Operation{OperationID: "health", Method: http.MethodGet, Path: "/health"},
 		func(context.Context, *struct{}) (*healthOutput, error) {
@@ -45,17 +91,19 @@ func New(deps Deps) http.Handler {
 			out.Body.Status = "ok"
 			return out, nil
 		})
+	s.userRoutes()
+	allowUnknownProperties(s.api.OpenAPI().Components.Schemas)
 
 	// Registered beside Huma, which would add the document in other versions and formats, too
 	document, err := json.Marshal(s.api.OpenAPI())
 	if err != nil {
 		panic(err) // a type of a route can't be described: every test fails
 	}
-	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, _ *http.Request) {
+	s.handle(mux, "GET /openapi.json", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(document)
 	})
-	return faults(unmatched(mux))
+	return s, mux
 }
 
 type healthOutput struct {
@@ -68,6 +116,7 @@ func newConfig() huma.Config {
 	cfg := huma.DefaultConfig("Family Job Tracking API", "0.1.0")
 	// No "$schema" property in response bodies: the answers are plain JSON
 	cfg.CreateHooks = nil
+	cfg.Transformers = append(cfg.Transformers, emptyLists)
 	// No /docs, /schemas or other forms of the document
 	cfg.DocsPath, cfg.SchemasPath, cfg.OpenAPIPath = "", "", ""
 	return cfg
