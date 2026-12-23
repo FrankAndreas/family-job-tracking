@@ -185,14 +185,74 @@ the CI.
 
 ## Deliberate differences
 
-The list grows with the port; each one is checked against the frontend.
+The list grows with the port; each one is checked against the frontend. After each line: what somebody would notice.
 
-- **Requests are read strictly:** no `"5"` for a number, no `1` for true. Pydantic's own English texts of a 422 may differ.
-- **`qpdf` repairs some damaged PDFs** that Python skips as "PDF nicht lesbar".
-- **Photos aren't byte-identical** to Pillow's; transparency becomes white.
-- **The technical text of an unreadable mail** (`parse_error`) is worded differently.
-- **A database that isn't on today's schema** stops the start; Python upgraded it.
-- `/docs`, `/redoc` and a slash at a path's end don't exist.
+**Requests and answers**
+
+- **Requests are read strictly:** no `"5"` for a number, no `"yes"` for true, dates only as `YYYY-MM-DD`, no number and no
+  lower-case `z` as an event's time, no `1.0` as an id. The page sends none of these; only hand-made requests do.
+- **The English text of a 422** for a wrong or too long value is Huma's ("expected length <= 200"); a wrong date may
+  appear twice and a wrong time says "Invalid value". The app's own German texts are the same. The page shows the text.
+- **A JSON body over 1 MiB** is refused with 413: somebody pasting a book into a note.
+- **The guards answer before the body is read:** a broken request without a login is 401, not 422 or 400.
+- **Broken multipart forms** are judged differently (accepted with bare line ends or text before the first boundary,
+  400 for one cut off inside a part's headers, where Python saved without that part); a body that breaks off is 400,
+  not 500. Browsers send none of these.
+- **HTTP details:** `HEAD` answers like `GET` (on the dossier it builds it), `//health` redirects, `Allow` lists more, a
+  broken `Range` is 416 and not 400, a 204 names no content type, long answers come in chunks, files have other `ETag`s,
+  a refusal that didn't read the body closes the connection. Nothing to notice.
+- `/docs`, `/redoc` and a slash at a path's end don't exist; `/openapi.json` stays, with Huma's content.
+
+**Start, database and files**
+
+- **A database that isn't on today's schema** stops the start, one with unknown tables or columns too, and one whose
+  people were never linked to the hub; Python upgraded or ignored it. A missing database folder and an invalid `TZ`
+  also stop the start. Noticed as a backend that doesn't come up, with the reason in the log.
+- **A move never overwrites a file,** and is undone when saving fails; files of rows that can't be saved are removed. A
+  company folder mounted on its own would make a move fail. New files are fsynced.
+- **Invalid bytes in a mail's fields** are stored as `U+FFFD`.
+
+**Mails**
+
+- **A mail attached to a mail** is kept byte for byte; Python writes it anew, so its size differs, and Python can't read
+  some of them at all.
+- **Limits make the whole mail unreadable** (it is kept in the inbox): parts nested over 100, over 500 parts, over
+  20,000 header lines, very long headers, a uuencoded part that grows when decoded.
+- **Rare charsets** (utf-7, EBCDIC and a few more) make a mail unreadable; broken East Asian text shows other
+  replacement signs.
+- **The technical text of an unreadable mail** (`parse_error`) may be worded differently.
+- **Small rules:** a sender's domain is compared literally (`_` and `%` are no wildcards); a date whose local day is in
+  the year 10000 is stored, not a 500; an application deleted while its mail is stored files the mail as if it never
+  existed. The log names no address, subject or file name.
+
+**Suggested links**
+
+- **A link Python fails on with a 500** (broken brackets and the like) is compared as text and accepted.
+- **An IPv6 address that carries an IPv4 one** (NAT64, IPv4-compatible) is only public if that one is too.
+- **A page from a server that closes the connection after it** gives a title; Python shows none (found by the proof).
+- **Titles of odd pages** may differ (a repeated meta attribute, rare charsets, non-ASCII host names).
+
+**Dossier**
+
+- **`qpdf` puts it together,** so bookmarks and document information aren't carried over.
+- **Damaged PDFs:** `qpdf` takes some that Python skips as "PDF nicht lesbar", and refuses some that Python takes
+  (damaged object streams, a broken object even if unused, a reference to nothing, a page tree using a part twice, a cut
+  `%%EOF`, badly written document information, a PDF without pages). The preview names a refused one; print it to a new
+  PDF.
+- **Limits are new:** a PDF that takes over 30 s, 512 MiB or too much output is listed as skipped in the preview, and
+  the download is refused with the document's name rather than made without it; a full or failing disk is an error too.
+  The page only says "Dossier konnte nicht erstellt werden"; the preview shows which document.
+- **Photos aren't byte-identical** to Pillow's; transparency becomes white (Python: black), 16-bit grey stays readable,
+  CMYK photos have other colours. TIFF, BMP or AVIF under a photo's name are refused.
+- **The preview's size** is that of another PDF.
+
+**Reminders and export**
+
+- **Resend's redirects aren't followed** (Python followed them and counted the mail as sent), no proxy is used, 20 s
+  is the time in all, and the key is masked in a stored refusal. A network failure's reason is worded differently (the
+  settings page shows it). A database error during a test mail is a 500, not a 502.
+- **The export:** the ZIP container differs and has no `Range` or cache headers; a link leading out of the files folder
+  is left out; a folder that can't be read is an error, not a shorter ZIP; a file from before 1980 is dated 1980.
 
 ## Python's faults, copied and fixed later
 
@@ -206,6 +266,41 @@ Each gets its own PR after the port:
    signed mail (which shows an empty `anhang-1` instead). The `.eml` is kept whole and holds them.
 4. A **suggested link to the home's own public address** reaches the NAS or router on ports 80 and 443; only the page's
    title comes back, and only to somebody logged in.
+5. If the **reminder went out but its result can't be saved**, it is sent again every 15 minutes.
+6. An accepted **answer of Resend that breaks off** counts as not sent, so the mail goes again.
+7. **CSV cells aren't guarded** against spreadsheet formulas (a company or subject starting with `=`).
+8. A file **moved or deleted while an export runs** can be missing from the ZIP.
+9. `wants_reminders: null` in one's own account is a **500** (the page never sends it).
+10. A **form that ends inside a file** but has the announced length is saved without that file and without an error.
+
+## Results of the proof (2026-12-23)
+
+`scripts/proof.sh` repeats all of it in about 5 minutes; both backends run as their images with `docker-compose.yml`'s
+settings, in a Docker network without a way out, with stand-ins for the hub, Resend and the linked pages.
+
+- **Parity:** all 235 Python tests have a Go test of their name, but 4 with a reason (the upgrade from the PIN days and
+  the linking of old people by name).
+- **Contract:** 0 differences beyond those named one by one in `scripts/contract_stack.py`. All 47 routes met with a
+  success, all 227 refusals (route, status, text) answered alike; answers, all table rows and all paths and file
+  contents compared after every request; the 111 mails of `mail-values.py` posted twice to both.
+- **Crossing over:** each backend goes on with the other's database and files, and one folder went Python → Go → Python
+  and Go → Python → Go: same answers for everything made before, same logins, and a start changes no row and no file.
+- **Deliberate fault:** an attachment's size one too high and a dismiss answering 200 instead of 204, in a copy of Go:
+  both found, the check fails.
+- **Memory** in MiB. "Own" is the container's anonymous memory and swap, RSS the app's process with the code of its
+  libraries (the part named), cgroup counts the file cache too. 30 s after each step:
+
+| Step | Go own | Go RSS (of it libraries) | Go cgroup | Python own | Python RSS | Python cgroup |
+|---|---|---|---|---|---|---|
+| At rest, fresh start | 10.6 | 39.8 (29.2) | 14.6 | 75.3 | 98.8 | 82.3 |
+| 25 MB upload | 9.3 | 38.6 (29.3) | 38.5 | 78.4 | 102.9 | 110.5 |
+| 20 MB mail | 11.4 | 40.9 (29.5) | 75.0 | 117.0 | 141.5 | 183.6 |
+| Dossier, ten 12-megapixel photos | 14.0 | 51.2 (37.1) | 131.9 | 152.8 | 178.8 | 267.1 |
+| Export | 14.9 | 52.0 (37.1) | 132.7 | 153.7 | 179.7 | 268.0 |
+
+  Most during a step: Go own 63.1 (mail), 37.9 (dossier); Python own 259.1 (mail), 244.0 (dossier). The goal (under
+  40 MiB 30 s after each) holds for the memory that is the app's own. The process's RSS is above it after the mail, the
+  dossier and the export, by the code of libvips and the other libraries, which the kernel can drop.
 
 ## Left to the builder
 
