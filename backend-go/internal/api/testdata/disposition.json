@@ -1,0 +1,33 @@
+{
+  "names": [
+    {"name": "Lebenslauf.pdf", "header": "attachment; filename=\"Lebenslauf.pdf\""},
+    {"name": "M\u00fcller \"neu\".pdf", "header": "attachment; filename*=utf-8''M%C3%BCller%20%22neu%22.pdf"},
+    {"name": "a b.pdf", "header": "attachment; filename*=utf-8''a%20b.pdf"},
+    {"name": "datei", "header": "attachment; filename=\"datei\""},
+    {"name": "\u00e4.pdf", "header": "attachment; filename*=utf-8''%C3%A4.pdf"},
+    {"name": "x\r\nX-Bad: 1.pdf", "header": "attachment; filename*=utf-8''x%0D%0AX-Bad%3A%201.pdf"},
+    {"name": "q\"uote.pdf", "header": "attachment; filename*=utf-8''q%22uote.pdf"},
+    {"name": "a'b.pdf", "header": "attachment; filename*=utf-8''a%27b.pdf"},
+    {"name": "semi;colon.pdf", "header": "attachment; filename*=utf-8''semi%3Bcolon.pdf"},
+    {"name": "per%cent.pdf", "header": "attachment; filename*=utf-8''per%25cent.pdf"},
+    {"name": "a+b&c=d.pdf", "header": "attachment; filename*=utf-8''a%2Bb%26c%3Dd.pdf"},
+    {"name": "slash/inside.pdf", "header": "attachment; filename=\"slash/inside.pdf\""},
+    {"name": "tilde~_.-.pdf", "header": "attachment; filename=\"tilde~_.-.pdf\""},
+    {"name": "\ud83c\udf93.pdf", "header": "attachment; filename*=utf-8''%F0%9F%8E%93.pdf"},
+    {"name": "\u682a\u5f0f\u4f1a\u793e.pdf", "header": "attachment; filename*=utf-8''%E6%A0%AA%E5%BC%8F%E4%BC%9A%E7%A4%BE.pdf"},
+    {"name": "(1).pdf", "header": "attachment; filename*=utf-8''%281%29.pdf"},
+    {"name": "a,b.pdf", "header": "attachment; filename*=utf-8''a%2Cb.pdf"},
+    {"name": "#?.pdf", "header": "attachment; filename*=utf-8''%23%3F.pdf"},
+    {"name": "back\\slash.pdf", "header": "attachment; filename*=utf-8''back%5Cslash.pdf"},
+    {"name": "Zeugnis_2026-07-01.PDF", "header": "attachment; filename=\"Zeugnis_2026-07-01.PDF\""}
+  ],
+  "types": [
+    {"type": "application/pdf", "header": "application/pdf"},
+    {"type": "text/plain", "header": "text/plain; charset=utf-8"},
+    {"type": "text/html; charset=latin-1", "header": "text/html; charset=latin-1"},
+    {"type": "TEXT/plain", "header": "TEXT/plain"},
+    {"type": "application/octet-stream", "header": "application/octet-stream"},
+    {"type": "text/csv; CHARSET=utf-8", "header": "text/csv; CHARSET=utf-8"},
+    {"type": "message/rfc822", "header": "message/rfc822"}
+  ]
+}

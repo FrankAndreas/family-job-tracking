@@ -37,7 +37,11 @@ func TestRoutesWithoutALogin(t *testing.T) {
 		}
 	}
 	for _, want := range append(openRoutes, "GET /api/me", "PATCH /api/me", "GET /api/users", "GET /api/users/removed",
-		"PATCH /api/users/{user_id}", "DELETE /api/users/{user_id}") {
+		"PATCH /api/users/{user_id}", "DELETE /api/users/{user_id}", "GET /api/applications", "POST /api/applications",
+		"GET /api/applications/{application_id}", "PATCH /api/applications/{application_id}",
+		"DELETE /api/applications/{application_id}", "POST /api/applications/{application_id}/events",
+		"PATCH /api/events/{event_id}", "DELETE /api/events/{event_id}", "GET /api/attachments/{attachment_id}",
+		"DELETE /api/attachments/{attachment_id}", "GET /api/dashboard", "GET /api/settings", "PATCH /api/settings") {
 		if !slices.Contains(s.routes, want) {
 			t.Errorf("%s is not among the routes %v", want, s.routes)
 		}
