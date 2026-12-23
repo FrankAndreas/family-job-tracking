@@ -184,6 +184,17 @@ func fraction(s string, at int, out [4]int) ([4]int, bool, bool) {
 	return out, at < len(s) && s[at] != 0, true
 }
 
+// DateFromISO is date.fromisoformat: false where it raises ValueError.
+func DateFromISO(s string) (time.Time, bool) {
+	// CPython takes texts of these lengths only
+	if len(s) != 7 && len(s) != 8 && len(s) != 10 {
+		return time.Time{}, false
+	}
+	day, only24, ok := isoDate(s)
+	// only24: day 0 or year 0, which only a time of 24:00 can make a date of
+	return day, ok && !only24
+}
+
 // FromISO is datetime.fromisoformat: false where it raises ValueError.
 func FromISO(s string) (ISOTime, bool) {
 	none := ISOTime{}

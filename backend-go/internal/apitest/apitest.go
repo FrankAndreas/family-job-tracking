@@ -37,7 +37,10 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/auth"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/config"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/dossier"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/files"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/pagetitle"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/qpdf"
 )
 
 // Admin is the parent every test starts with.
@@ -102,6 +105,8 @@ type World struct {
 	Auth      *auth.Auth
 	Clock     *Clock
 	Handler   http.Handler
+	// Dossier makes the app's dossiers, in temporary files of the test's own.
+	Dossier *dossier.Builder
 }
 
 // Option changes the app's Deps before New builds it.
@@ -147,7 +152,11 @@ func New(t testing.TB, options ...Option) *World {
 	titles := &pagetitle.Fetcher{Resolve: func(context.Context, string) ([]netip.Addr, error) {
 		return nil, errors.New("apitest: no web")
 	}}
-	deps := api.Deps{DB: conn, Settings: settings, Now: w.Clock.Now, Hub: client, Auth: login, Titles: titles}
+	w.Dossier = &dossier.Builder{
+		Files: files.Store{Dir: w.FilesDir}, Runner: &qpdf.Runner{}, TempDir: filepath.Join(t.TempDir(), "dossier"),
+	}
+	deps := api.Deps{DB: conn, Settings: settings, Now: w.Clock.Now, Hub: client, Auth: login, Titles: titles,
+		Dossier: w.Dossier}
 	for _, option := range options {
 		option(&deps)
 	}

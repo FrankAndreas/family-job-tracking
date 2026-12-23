@@ -69,6 +69,10 @@ func serve(ctx context.Context, args []string) error {
 	defer listener.Close() // for a start that fails; app.serve closes it itself
 	// Only now: with the port taken, another instance could be writing one
 	api.RemoveLeftUploads()
+	dossiers := api.NewDossier(settings)
+	if err := dossiers.Fresh(); err != nil {
+		return err
+	}
 	conn, err := db.Open(settings.DatabaseURL)
 	if err != nil {
 		return err
@@ -79,7 +83,12 @@ func serve(ctx context.Context, args []string) error {
 	}
 	client := api.NewHubClient()
 	settings.LogSummary(client)
-	a := &app{conn: conn, handler: api.New(api.Deps{DB: conn, Settings: settings, Hub: client})}
+	a := &app{
+		conn:    conn,
+		handler: api.New(api.Deps{DB: conn, Settings: settings, Hub: client, Dossier: dossiers}),
+		// A qpdf that still runs ends with the app
+		stop: dossiers.Runner.Stop,
+	}
 	return a.serve(ctx, listener, stopWithin)
 }
 

@@ -31,6 +31,16 @@ const (
 	documentsFolder = "_unterlagen"
 )
 
+// Categories are the documents' categories in the order of the dossier (models.CATEGORY_ORDER); CategoryLabels their
+// German names (models.CATEGORY_LABELS).
+var (
+	Categories     = []string{"letter", "cv", "report", "certificate", "other"}
+	CategoryLabels = map[string]string{
+		"letter": "Motivationsschreiben", "cv": "Lebenslauf", "report": "Zeugnis",
+		"certificate": "Zertifikat/Test", "other": "Andere",
+	}
+)
+
 // categoryFolders is models.CATEGORY_FOLDERS.
 var categoryFolders = map[string]string{
 	"letter": "motivationsschreiben", "cv": "lebenslauf", "report": "zeugnis", "certificate": "zertifikat",
@@ -59,6 +69,12 @@ func Slugify(text string, lower bool, max int, fallback string) string {
 		return fallback
 	}
 	return text
+}
+
+// Ext is os.path.splitext(name)[1]: the extension of the last part of a path.
+func Ext(name string) string {
+	_, ext := splitext(name[strings.LastIndexByte(name, '/')+1:])
+	return ext
 }
 
 // splitext is os.path.splitext of a name without a folder: the dots a name starts with are no extension's.

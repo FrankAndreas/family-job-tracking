@@ -11,4 +11,9 @@ require (
 	golang.org/x/text v0.45.0
 )
 
-require golang.org/x/net v0.65.0
+require (
+	github.com/davidbyttow/govips/v2 v2.20.0
+	golang.org/x/net v0.65.0
+)
+
+require golang.org/x/image v0.49.0 // indirect
