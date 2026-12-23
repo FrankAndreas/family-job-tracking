@@ -42,3 +42,18 @@ func (q *Queries) GetSettings(ctx context.Context) (Setting, error) {
 	)
 	return i, err
 }
+
+const updateSettings = `-- name: UpdateSettings :exec
+UPDATE settings SET followup_days = ?, reminder_time = ?, inbound_address = ? WHERE id = 1
+`
+
+type UpdateSettingsParams struct {
+	FollowupDays   int64
+	ReminderTime   string
+	InboundAddress string
+}
+
+func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) error {
+	_, err := q.db.ExecContext(ctx, updateSettings, arg.FollowupDays, arg.ReminderTime, arg.InboundAddress)
+	return err
+}

@@ -10,11 +10,17 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
+	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -182,6 +188,88 @@ func (w *World) CreateUser(name string, isAdmin bool, extra map[string]any) map[
 		user = w.Client(w.Login(Admin)).Patch(path, extra).Want(http.StatusOK).JSON()
 	}
 	return user
+}
+
+// CreateApplication is helpers.create_application: a new application, with more fields than the company if given.
+func (w *World) CreateApplication(headers Headers, company string, fields map[string]any) map[string]any {
+	w.T.Helper()
+	body := map[string]any{"company": company}
+	maps.Copy(body, fields)
+	return w.Client(headers).Post("/api/applications", body).Want(http.StatusCreated).JSON()
+}
+
+// Event is what helpers.add_event takes: left empty, it is something sent on 1 October 2026 at 10:00, with no note.
+type Event struct {
+	Type, OccurredAt, Note string
+	Files                  []File
+}
+
+// AddEvent is helpers.add_event.
+func (w *World) AddEvent(headers Headers, applicationID any, event Event) map[string]any {
+	w.T.Helper()
+	form := url.Values{"type": {"sent"}, "occurred_at": {"2026-10-01T10:00:00+02:00"}, "note": {event.Note}}
+	if event.Type != "" {
+		form.Set("type", event.Type)
+	}
+	if event.OccurredAt != "" {
+		form.Set("occurred_at", event.OccurredAt)
+	}
+	path := fmt.Sprintf("/api/applications/%v/events", applicationID)
+	return w.Client(headers).PostForm(path, form, event.Files...).Want(http.StatusCreated).JSON()
+}
+
+// File is a file of a form. Field is "files" unless it says otherwise.
+type File struct {
+	Field, Name, ContentType string
+	Content                  []byte
+}
+
+// Form is a form's body and its Content-Type, as httpx sends it: urlencoded without files, else multipart.
+func Form(t testing.TB, fields url.Values, files ...File) (body []byte, contentType string) {
+	t.Helper()
+	if len(files) == 0 {
+		return []byte(fields.Encode()), "application/x-www-form-urlencoded"
+	}
+	var out bytes.Buffer
+	form := multipart.NewWriter(&out)
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		for _, value := range fields[name] {
+			if err := form.WriteField(name, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, file := range files {
+		field := file.Field
+		if field == "" {
+			field = "files"
+		}
+		quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\r", "%0D", "\n", "%0A")
+		header := textproto.MIMEHeader{}
+		header.Set("Content-Disposition",
+			fmt.Sprintf(`form-data; name="%s"; filename="%s"`, quoted.Replace(field), quoted.Replace(file.Name)))
+		if file.ContentType != "" {
+			header.Set("Content-Type", file.ContentType)
+		}
+		part, err := form.CreatePart(header)
+		if err == nil {
+			_, err = part.Write(file.Content)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes(), form.FormDataContentType()
+}
+
+// PostForm posts a form (see Form).
+func (c *Client) PostForm(path string, fields url.Values, files ...File) *Response {
+	c.w.T.Helper()
+	body, contentType := Form(c.w.T, fields, files...)
+	return c.Do(http.MethodPost, path, Raw(body), Headers{"Content-Type": contentType})
 }
 
 // ID is the "id" of an answer's object, as a path has it.

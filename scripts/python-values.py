@@ -31,8 +31,9 @@ os.environ["TZ"] = "Europe/Zurich"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app import models, timeutil, upgrade  # noqa: E402
+from app import files, models, timeutil, upgrade  # noqa: E402
 from sqlalchemy import create_engine  # noqa: E402
+from starlette.responses import FileResponse  # noqa: E402
 
 TABLES = {}
 
@@ -192,6 +193,59 @@ def iso_values():
             }
         )
     return {"iso": iso}
+
+
+def invented_names():
+    """File and company names: umlauts, accents, other scripts, dots, slashes, long ones, emoji."""
+    return [
+        "Lebenslauf.pdf", "Lebenslauf Müller (final).PDF", "Müller & Söhne AG", "Straße Zürich", "ÄÖÜ äöü ß.PDF",
+        "Mu\u0308ller.pdf", "Café Crème Brûlée.jpeg", "Åse Ørsted Łukasz Đorđe.docx", "Zoë naïve façade.txt", "!!!", "",
+        "   ", ".", "..", "...", ".bashrc", "..pdf", "a.", "a..b", "archiv.tar.gz", "name.TAR.GZ", "../../etc/passwd",
+        "/etc/passwd", "ordner/", "ordner/datei.pdf", "C:\\Temp\\brief.pdf", "a\\b.pdf", "株式会社", "株式会社.pdf", "datei.株式会社",
+        "Приветмир.pdf", "Ελληνικά.pdf", "🎓 Zeugnis 🎉.pdf", "😀.😀", "ﬁnale ﬂug.pdf", "①②③ ½.pdf", "Ｆｕｌｌｗｉｄｔｈ.ＰＤＦ",
+        "x\u00a0y\u2003z.pdf", "tab\there.pdf", "line\r\nbreak.pdf", 'quote"d.pdf', "semi;colon.pdf", "per%cent.pdf",
+        "under_score_name.pdf", "- leading and trailing -.pdf", "a" * 200, "a" * 200 + ".pdf", "Sehr " * 30,
+        "ä" * 100 + ".pdf", "a" * 39 + " b", "a" * 79 + " b.pdf", "x." + "y" * 30, "x.P-D_F!", "x.İ", "İstanbul.pdf",
+        "Migros Genossenschaft", "_posteingang", "_unterlagen", "bewerbung 2026.10.01", "ẞ GROSS.pdf", "Œuvre æ ø.pdf",
+        "trailing dot.pdf.", "nul\x00l.pdf", "~tilde.~pdf",
+    ]
+
+
+@table("files/testdata/names.json")
+def names():
+    """files.slugify (as the company's folder, and as a kept-case name) and files.safe_filename."""
+    return {
+        "names": [
+            {
+                "name": n,
+                "company": files.company_slug(n),
+                "kept": files.slugify(n, lower=False, max_len=80, fallback="datei"),
+                "stem": files.safe_filename(n)[0],
+                "ext": files.safe_filename(n)[1],
+            }
+            for n in invented_names()
+        ]
+    }
+
+
+@table("api/testdata/disposition.json")
+def disposition():
+    """The Content-Disposition and Content-Type of Starlette's FileResponse."""
+    download = [
+        "Lebenslauf.pdf", "Müller \"neu\".pdf", "a b.pdf", "datei", "ä.pdf", "x\r\nX-Bad: 1.pdf", 'q"uote.pdf', "a'b.pdf",
+        "semi;colon.pdf", "per%cent.pdf", "a+b&c=d.pdf", "slash/inside.pdf", "tilde~_.-.pdf", "🎓.pdf", "株式会社.pdf", "(1).pdf",
+        "a,b.pdf", "#?.pdf", "back\\slash.pdf", "Zeugnis_2026-07-01.PDF",
+    ]
+    types = [
+        "application/pdf", "text/plain", "text/html; charset=latin-1", "TEXT/plain", "application/octet-stream",
+        "text/csv; CHARSET=utf-8", "message/rfc822",
+    ]
+    return {
+        "names": [
+            {"name": n, "header": FileResponse("x", filename=n).headers["content-disposition"]} for n in download
+        ],
+        "types": [{"type": t, "header": FileResponse("x", media_type=t).headers["content-type"]} for t in types],
+    }
 
 
 def main(wanted):

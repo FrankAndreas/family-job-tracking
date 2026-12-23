@@ -1,0 +1,164 @@
+// applications_api.py's routes of the stored files, and how a file is sent (Starlette's FileResponse).
+
+package api
+
+import (
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/apierr"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/db/q"
+)
+
+// AttachmentPath is the file of the path.
+type AttachmentPath struct {
+	AttachmentID int64 `path:"attachment_id"`
+}
+
+func storedAttachment(ctx context.Context, tx *q.Queries, id int64) (q.Attachment, error) {
+	row, err := tx.AttachmentByID(ctx, id)
+	return orNotFound(row, err, "Datei nicht gefunden")
+}
+
+func (s *server) deleteFiles(attachments []q.Attachment) error {
+	for _, attachment := range attachments {
+		if err := s.files().Delete(attachment.Path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *server) attachmentRoutes() {
+	const one = "/api/attachments/{attachment_id}"
+
+	get := s.route("download_attachment", http.MethodGet, one, "applications")
+	// A file: an answer without a schema
+	get.Responses = map[string]*huma.Response{"200": {
+		Description: "The file", Content: map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{}}},
+	}}
+	huma.Register(s.api, get, func(ctx context.Context, in *AttachmentPath) (*huma.StreamResponse, error) {
+		var row q.Attachment
+		if err := s.inTx(ctx, func(ctx context.Context, tx *q.Queries) (err error) {
+			row, err = storedAttachment(ctx, tx, in.AttachmentID)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		path, err := s.files().Absolute(row.Path)
+		if err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+			return nil, apierr.New(http.StatusNotFound, "Datei fehlt auf dem NAS")
+		case err != nil:
+			return nil, err
+		case !info.Mode().IsRegular():
+			return nil, fmt.Errorf("attachments: %s is no file", path)
+		}
+		return &huma.StreamResponse{Body: func(ctx huma.Context) {
+			r, w := humago.Unwrap(ctx)
+			serveFile(w, r, path, row.ContentType, row.Filename, false)
+		}}, nil
+	})
+
+	huma.Register(s.api, s.route("delete_attachment", http.MethodDelete, one, "applications"),
+		func(ctx context.Context, in *AttachmentPath) (*struct{}, error) {
+			return nil, s.inTx(ctx, func(ctx context.Context, tx *q.Queries) error {
+				row, err := storedAttachment(ctx, tx, in.AttachmentID)
+				if err != nil {
+					return err
+				}
+				// The file before the row, as Python does (spec "Python's faults")
+				if err := s.files().Delete(row.Path); err != nil {
+					return err
+				}
+				return tx.DeleteAttachment(ctx, row.ID)
+			})
+		})
+}
+
+// serveFile sends the file at path as Starlette's FileResponse does, to download under name, or inline.
+func serveFile(w http.ResponseWriter, r *http.Request, path, contentType, name string, inline bool) {
+	file, err := os.Open(path)
+	var info os.FileInfo
+	if err == nil {
+		defer func() {
+			if err := file.Close(); err != nil {
+				slog.Warn("Closing a file failed", "error", err)
+			}
+		}()
+		info, err = file.Stat()
+	}
+	if err != nil {
+		slog.Error("A file can't be sent", "error", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	kind := "attachment"
+	if inline {
+		kind = "inline"
+	}
+	h := w.Header()
+	h.Set("Content-Type", withCharset(contentType))
+	h.Set("Content-Disposition", disposition(kind, name))
+	h.Set("ETag", fileETag(info.ModTime(), info.Size()))
+	// Starlette answers no 304 or 412: the file again, or the part asked for (Range, If-Range)
+	for _, header := range []string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"} {
+		r.Header.Del(header)
+	}
+	http.ServeContent(w, r, "", info.ModTime(), file)
+}
+
+// withCharset is the Content-Type Starlette sends: a text's without a charset is said to be UTF-8.
+func withCharset(contentType string) string {
+	if strings.HasPrefix(contentType, "text/") && !strings.Contains(strings.ToLower(contentType), "charset=") {
+		return contentType + "; charset=utf-8"
+	}
+	return contentType
+}
+
+// disposition is the Content-Disposition of Starlette's FileResponse: a plain name in quotes, any other
+// percent-encoded as urllib's quote does it.
+func disposition(kind, name string) string {
+	const plain = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-~/"
+	var quoted strings.Builder
+	for _, b := range []byte(name) {
+		if strings.IndexByte(plain, b) >= 0 {
+			quoted.WriteByte(b)
+		} else {
+			fmt.Fprintf(&quoted, "%%%02X", b)
+		}
+	}
+	if quoted.String() == name {
+		return kind + `; filename="` + name + `"`
+	}
+	return kind + "; filename*=utf-8''" + quoted.String()
+}
+
+// fileETag is Starlette's: the md5 of "<st_mtime>-<size>", the time as Python prints the float.
+func fileETag(modified time.Time, size int64) string {
+	seconds := float64(modified.Unix()) + float64(float64(modified.Nanosecond())*1e-9)
+	text := strconv.FormatFloat(seconds, 'f', -1, 64)
+	if !strings.Contains(text, ".") {
+		text += ".0"
+	}
+	sum := md5.Sum([]byte(text + "-" + strconv.FormatInt(size, 10)))
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}

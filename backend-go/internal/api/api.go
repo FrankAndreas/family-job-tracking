@@ -92,6 +92,11 @@ func build(deps Deps) (*server, *http.ServeMux) {
 			return out, nil
 		})
 	s.userRoutes()
+	s.applicationRoutes()
+	s.eventRoutes()
+	s.attachmentRoutes()
+	s.dashboardRoutes()
+	s.settingsRoutes()
 	allowUnknownProperties(s.api.OpenAPI().Components.Schemas)
 
 	// Registered beside Huma, which would add the document in other versions and formats, too

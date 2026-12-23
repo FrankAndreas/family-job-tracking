@@ -83,6 +83,17 @@ func TestNoHubLoginThroughTheTunnel(t *testing.T) {
 	me(w, apitest.Bearer(apitest.Token(admin)), apitest.Headers{"Cf-Connecting-Ip": "203.0.113.7"}).Want(401)
 }
 
+func TestCookieLoginNeedsTheHeaderForChanges(t *testing.T) {
+	w := apitest.New(t)
+	browser := w.Client(apitest.Cookie(apitest.Token(admin)))
+	if name := browser.Get("/api/me").Want(200).JSON()["name"]; name != admin {
+		t.Errorf("name %v", name)
+	}
+	wantRefusal(t, browser.Post("/api/applications", map[string]any{"company": "Migros"}), 403, "csrf")
+	browser.Post("/api/applications", map[string]any{"company": "Migros"},
+		apitest.Headers{"X-Requested-With": "jobs"}).Want(201)
+}
+
 // From outside (through the Cloudflare tunnel) the Cloudflare Access login counts, passed on to the hub (2026-10-30)
 var fromOutside = apitest.Headers{"Cf-Connecting-Ip": "203.0.113.7"}
 
@@ -96,6 +107,14 @@ func TestCloudflareLoginFromOutside(t *testing.T) {
 	if found := me(w, outside(admin)).Want(200).JSON(); found["name"] != admin {
 		t.Errorf("%v", found)
 	}
+}
+
+func TestChangesFromOutsideNeedTheHeader(t *testing.T) {
+	w := apitest.New(t)
+	refused := w.Client(outside(admin)).Post("/api/applications", map[string]any{"company": "Migros"})
+	wantRefusal(t, refused, 403, "csrf")
+	w.Client(outside(admin, apitest.Headers{"X-Requested-With": "jobs"})).
+		Post("/api/applications", map[string]any{"company": "Migros"}).Want(201)
 }
 
 func TestUnknownToTheHubFromOutside(t *testing.T) {
