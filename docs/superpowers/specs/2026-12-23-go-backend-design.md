@@ -76,8 +76,10 @@ Huma on `net/http`, sqlc, `mattn/go-sqlite3`, slog and the shared module `github
   start, naming what is missing. Databases made fresh and ones upgraded over time differ in column order and in how
   `hub_id` is unique; both are accepted.
 - An empty database gets today's schema and the settings row.
-- **Not ported:** the upgrade from the PIN days and linking old people by name. An older backup is first started once
-  with the last Python image; README_DOCKER.md says so. The Python tests of these become exceptions.
+- **Not ported:** the upgrade from the PIN days and linking old people by name. An older backup is first started with the
+  last Python image **and someone logs in there once**, because Python links the people at the first login;
+  README_DOCKER.md says so. Go refuses a database that has people but none linked to the hub: it would hide them all and
+  lose their addresses and reminders. The Python tests of these become exceptions.
 - Stored values are as Python writes them: times as `YYYY-MM-DD HH:MM:SS.ffffff` in UTC, dates as `YYYY-MM-DD`,
   booleans as 0/1.
 - One connection, foreign keys on. **No hub, Resend or web request, and no picture, PDF or large file work while it is
