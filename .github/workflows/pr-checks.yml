@@ -48,6 +48,9 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/src -w /src/backend-go \
             -e HOME=/tmp -e GOCACHE=/tmp/go-build -e GOMODCACHE=/tmp/go-mod -e GOFLAGS=-buildvcs=false \
             family-jobs-go-dev sh -c 'unformatted=$(gofmt -l .) && { [ -z "$unformatted" ] || { echo "gofmt: $unformatted"; false; }; } && go vet ./... && go test -race ./...'
+      # Each Python test has its Go test, or a line in backend-go/parity-exceptions.txt saying why not
+      - name: Every Python test has a Go test
+        run: scripts/test-parity.sh
       # The generated query code is committed: it must be what sqlc (the version the dev image pins) makes of the
       # queries now. Untracked files count as a difference too
       - name: Check the generated queries
