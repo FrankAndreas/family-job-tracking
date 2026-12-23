@@ -1,0 +1,251 @@
+package qpdf_test
+
+// Go only: qpdf never outlives its time, its request or the app, never fills the memory or the disk, and a copy that
+// lost something is no copy.
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/apitest"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/qpdf"
+)
+
+func write(t *testing.T, name string, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// standIn is a shell script in qpdf's place.
+func standIn(t *testing.T, script string) string {
+	t.Helper()
+	path := write(t, "qpdf", []byte("#!/bin/sh\n"+script+"\n"))
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func prepare(t *testing.T, r *qpdf.Runner, data []byte) (int, error) {
+	t.Helper()
+	return r.Prepare(t.Context(), write(t, "in.pdf", data), filepath.Join(t.TempDir(), "out.pdf"))
+}
+
+func TestPrepareAndMerge(t *testing.T) {
+	r, dir := &qpdf.Runner{}, t.TempDir()
+	var parts []string
+	for i, data := range [][]byte{apitest.Pages(2), apitest.Encrypted(t, apitest.Pages(3), "", "owner")} {
+		part := filepath.Join(dir, strconv.Itoa(i)+".pdf")
+		pages, err := r.Prepare(t.Context(), write(t, "in.pdf", data), part)
+		if err != nil || pages != i+2 {
+			t.Fatal(pages, err)
+		}
+		parts = append(parts, part)
+	}
+	all := filepath.Join(dir, "all.pdf")
+	if err := r.Merge(t.Context(), all, parts); err != nil {
+		t.Fatal(err)
+	}
+	if pages, err := r.Pages(t.Context(), all); err != nil || pages != 5 {
+		t.Error(pages, err)
+	}
+}
+
+func TestALockedFileNeedsAPassword(t *testing.T) {
+	if _, err := prepare(t, &qpdf.Runner{}, apitest.Encrypted(t, apitest.Pages(1), "secret", "owner")); !errors.Is(err, qpdf.ErrPassword) {
+		t.Error(err)
+	}
+}
+
+// Older programs and scanners lock with RC4 or AES-128: locked against editing only, they open.
+func TestOldEncryptions(t *testing.T) {
+	for _, bits := range [][]string{{"--bits=40"}, {"--bits=128", "--use-aes=n"}, {"--bits=128", "--use-aes=y"}} {
+		args := append([]string{"--allow-weak-crypto", "--encrypt", "--user-password=", "--owner-password=o"}, bits...)
+		data := apitest.Qpdf(t, apitest.Pages(2), append(args, "--")...)
+		if pages, err := prepare(t, &qpdf.Runner{}, data); err != nil || pages != 2 {
+			t.Errorf("%v: %d %v", bits, pages, err)
+		}
+	}
+}
+
+// The page tree's /Count is not what counts: the pages that are there are.
+func TestAWrongCountOfThePageTree(t *testing.T) {
+	for _, count := range []string{"/Count 1 ", "/Count 9 "} {
+		data := []byte(strings.Replace(string(apitest.Pages(3)), "/Count 3 ", count, 1))
+		if pages, err := prepare(t, &qpdf.Runner{}, data); err != nil || pages != 3 {
+			t.Errorf("%s: %d %v", count, pages, err)
+		}
+	}
+}
+
+// What qpdf would repair by leaving a page or its content out is not read.
+func TestADamagedFileThatLosesSomething(t *testing.T) {
+	full := apitest.Pages(3)
+	text := string(full)
+	objects := apitest.Document("a", "b", "c")
+	delete(objects, 6) // the second page
+	cases := map[string][]byte{
+		"a page that is missing": apitest.Objects(objects),
+		"a page that is garbled": []byte(strings.Replace(text, "6 0 obj\n<< /Type /Page", "6 0 obj\n<< /Ty$$ %%%((", 1)),
+		"a page out of place":    []byte(strings.Replace(text, "\n6 0 obj", "\n6 0 obx", 1)),
+		"junk":                   []byte("%PDF-1.4 kaputt"),
+		"empty":                  {},
+		"no pages":               apitest.Pages(0),
+	}
+	// Cut off anywhere behind the header: no %%EOF, or an earlier revision's
+	for _, share := range []int{3, 5, 7, 9} {
+		cases["cut at "+strconv.Itoa(share)+"0 %"] = full[:len(full)*share/10]
+	}
+	// An earlier revision's %%EOF stands before the cut
+	cases["cut behind a %%EOF"] = append([]byte("%PDF-1.7\n%%EOF\n"), full[9:len(full)*7/10]...)
+	for name, data := range cases {
+		if pages, err := prepare(t, &qpdf.Runner{}, data); !errors.Is(err, qpdf.ErrUnreadable) && !(err == nil && pages == 0) {
+			t.Errorf("%s: %d pages, %v", name, pages, err)
+		}
+	}
+}
+
+// Harmless damage is repaired: a lost table of the objects' places.
+func TestADamagedFileThatLosesNothing(t *testing.T) {
+	data := []byte(strings.Replace(string(apitest.Pages(3)), "startxref\n", "startxref\n9", 1))
+	if pages, err := prepare(t, &qpdf.Runner{}, data); err != nil || pages != 3 {
+		t.Error(pages, err)
+	}
+}
+
+func TestTimeOutputAndDiskAreBounded(t *testing.T) {
+	start := time.Now()
+	for name, r := range map[string]*qpdf.Runner{
+		"sleeps":            {Command: standIn(t, "exec sleep 60"), Timeout: 200 * time.Millisecond},
+		"talks endlessly":   {Command: standIn(t, "exec yes"), Timeout: time.Minute, MaxOutput: 1 << 16},
+		"writes endlessly":  {Command: standIn(t, `for last; do :; done; exec yes > "$last"`), Timeout: time.Minute, MaxOutput: 1 << 16},
+		"warns and crashes": {Command: standIn(t, "kill -SEGV $$"), Timeout: time.Minute},
+	} {
+		out := filepath.Join(t.TempDir(), "out.pdf")
+		if err := r.Merge(t.Context(), out, []string{write(t, "a.pdf", apitest.Pages(1))}); !errors.Is(err, qpdf.ErrUnreadable) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if info, err := os.Stat(out); err == nil && info.Size() > 1<<16 {
+			t.Errorf("%s: %d bytes written", name, info.Size())
+		}
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Error(took)
+	}
+	// Its address space is bounded, and the files it writes
+	seen := filepath.Join(t.TempDir(), "limits")
+	r := &qpdf.Runner{Command: standIn(t, "cat /proc/$$/limits > "+seen)}
+	if err := r.Merge(t.Context(), "/nowhere", []string{"/nothing"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(seen)
+	for _, limit := range []string{"Max address space", "Max file size"} {
+		_, after, _ := strings.Cut(string(raw), limit)
+		if fields := strings.Fields(after); len(fields) == 0 || fields[0] != "536870912" {
+			t.Errorf("%s: %v", limit, fields)
+		}
+	}
+}
+
+// A disk that is full is not the document's fault: an error, not a document left out.
+func TestAFullDiskIsNoFaultOfTheFile(t *testing.T) {
+	r := &qpdf.Runner{Command: standIn(t, `case "$1" in --requires*) exit 2 ;; esac
+echo "qpdf: write: No space left on device" >&2; exit 2`)}
+	if _, err := prepare(t, r, apitest.Pages(1)); err == nil || errors.Is(err, qpdf.ErrUnreadable) {
+		t.Error(err)
+	}
+}
+
+func TestQpdfGetsNoSecrets(t *testing.T) {
+	t.Setenv("RESEND_API_KEY", "invented-key")
+	t.Setenv("INBOUND_SECRET", "invented-secret")
+	seen := filepath.Join(t.TempDir(), "env")
+	r := &qpdf.Runner{Command: standIn(t, `tr '\0' '\n' < /proc/$$/environ > `+seen)}
+	if err := r.Merge(t.Context(), "/nowhere", []string{"/nothing"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(seen)
+	var names []string
+	for _, line := range strings.Fields(string(raw)) {
+		name, _, _ := strings.Cut(line, "=")
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	if err != nil || !slices.Equal(names, []string{"HOME", "LANG", "PATH"}) {
+		t.Errorf("%v %v", names, err)
+	}
+}
+
+func waitForPID(t *testing.T, file string) int {
+	t.Helper()
+	for range 500 {
+		raw, err := os.ReadFile(file)
+		if pid, errNumber := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && errNumber == nil {
+			return pid
+		}
+		time.Sleep(10 * time.Millisecond) // another process: no channel tells
+	}
+	t.Fatal("the tool never started")
+	return 0
+}
+
+func gone(t *testing.T, pid int) {
+	t.Helper()
+	for range 500 {
+		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if _, after, _ := strings.Cut(string(stat), ") "); err != nil || strings.HasPrefix(after, "Z") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Errorf("process %d is still there", pid)
+}
+
+func TestOneAtATimeAndAWaiterMayLeave(t *testing.T) {
+	started := filepath.Join(t.TempDir(), "pid")
+	r := &qpdf.Runner{Command: standIn(t, "echo $$ >> "+started+"; exec sleep 60"), Timeout: time.Minute}
+	ctx, cancel := context.WithCancel(t.Context())
+	first := make(chan error, 1)
+	go func() { first <- r.Merge(ctx, "/nowhere", []string{"/nothing"}) }()
+	pid := waitForPID(t, started)
+	waiting, leave := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer leave()
+	if err := r.Merge(waiting, "/nowhere", []string{"/nothing"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the second ran beside the first: %v", err)
+	}
+	if raw, err := os.ReadFile(started); err != nil || len(strings.Fields(string(raw))) != 1 {
+		t.Errorf("started %q %v", raw, err)
+	}
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+	gone(t, pid)
+}
+
+func TestStopKillsWhatRunsAndStartsNothingMore(t *testing.T) {
+	started := filepath.Join(t.TempDir(), "pid")
+	r := &qpdf.Runner{Command: standIn(t, "sleep 60 & echo $! > "+started+"; wait"), Timeout: time.Minute}
+	done := make(chan error, 1)
+	go func() { done <- r.Merge(t.Context(), "/nowhere", []string{"/nothing"}) }()
+	pid := waitForPID(t, started)
+	r.Stop()
+	gone(t, pid)
+	if err := <-done; err == nil || errors.Is(err, qpdf.ErrUnreadable) {
+		t.Error(err)
+	}
+	if err := r.Merge(t.Context(), "/nowhere", []string{"/nothing"}); err == nil {
+		t.Error("ran after the stop")
+	}
+}

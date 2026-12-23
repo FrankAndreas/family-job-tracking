@@ -1,7 +1,6 @@
 # Python tests whose Go test needs a route of a later task, one a line: tests/<file>.py::<test> — task N
 tests/test_hub_login.py::test_removed_person_gets_no_reminders — task 8
 tests/test_hub_login.py::test_missing_address_hint_points_to_the_hub — task 8
-tests/test_hub_login.py::test_changes_from_outside_need_the_header_for_uploads_and_deletes_too — task 7
 tests/test_settings.py::test_app_starts_without_optional_integrations — task 8
 tests/test_settings.py::test_integrations_not_configured — task 8
 tests/test_settings.py::test_inbound_integration_states — task 8

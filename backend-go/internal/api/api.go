@@ -19,6 +19,7 @@ import (
 	_ "github.com/frankandreas/family-job-tracking/backend-go/internal/apierr" // its init makes Huma's own failures answer in the contract's shape
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/auth"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/config"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/dossier"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/inbound"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/pagetitle"
 )
@@ -34,6 +35,8 @@ type Deps struct {
 	Titles *pagetitle.Fetcher
 	// MaxMailBytes is the largest mail taken (0: 25 MiB); a test makes it small.
 	MaxMailBytes int64
+	// Dossier makes the dossier's PDFs (nil: one with the usual temporary folder); serve gives its own.
+	Dossier *dossier.Builder
 	// Now is the clock of the app's rules (nil: the real one); tests fix it.
 	Now func() time.Time
 }
@@ -96,6 +99,9 @@ func build(deps Deps) (*server, *http.ServeMux) {
 	}
 	mux := http.NewServeMux()
 	s := &server{Deps: deps}
+	if s.Dossier == nil {
+		s.Dossier = NewDossier(deps.Settings)
+	}
 	s.mail = &inbound.Service{DB: deps.DB, Files: s.files(), Now: deps.Now, Zone: deps.Settings.Zone}
 	s.api = huma.NewAPI(newConfig(), recorder{humago.NewAdapter(mux, ""), &s.routes})
 	s.api.UseMiddleware(s.onlyKnownKeys)
@@ -116,6 +122,7 @@ func build(deps Deps) (*server, *http.ServeMux) {
 	s.inboundRoutes()
 	s.inboxRoutes()
 	s.emailRoutes()
+	s.documentRoutes()
 	allowUnknownProperties(s.api.OpenAPI().Components.Schemas)
 
 	// Registered beside Huma, which would add the document in other versions and formats, too

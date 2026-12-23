@@ -49,3 +49,20 @@ func TestISOAsPython(t *testing.T) {
 		}
 	}
 }
+
+// date.fromisoformat, as Python 3.14 answered these.
+func TestDateFromISOAsPython(t *testing.T) {
+	for text, want := range map[string]string{
+		"2026-02-01": "2026-02-01", "20260201": "2026-02-01", "2026-W05": "2026-01-26", "2026-W05-1": "2026-01-26",
+		"2026W051": "2026-01-26", "2026W05": "2026-01-26", "2026-02-00": "", "0000-01-01": "", "2026-2-1": "",
+		" 2026-01-01": "", "2026-01": "", "2026-001": "", "abcdefg": "",
+	} {
+		got := ""
+		if day, ok := DateFromISO(text); ok {
+			got = day.Format("2006-01-02")
+		}
+		if got != want {
+			t.Errorf("DateFromISO(%q) = %q, want %q", text, got, want)
+		}
+	}
+}

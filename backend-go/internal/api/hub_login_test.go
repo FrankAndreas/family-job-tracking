@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -902,4 +903,12 @@ func TestSuggestionLinksOnlyFromActivePeople(t *testing.T) {
 		t.Errorf("%v", answer)
 	}
 	wantRows(t, w, "suggestions", 0)
+}
+
+func TestChangesFromOutsideNeedTheHeaderForUploadsAndDeletesToo(t *testing.T) {
+	w := apitest.New(t)
+	refused := w.Client(outside(admin)).PostForm("/api/documents", url.Values{"category": {"cv"}},
+		apitest.File{Field: "file", Name: "cv.pdf", ContentType: "application/pdf", Content: []byte("%PDF")})
+	wantRefusal(t, refused, 403, "csrf")
+	wantRefusal(t, w.Client(outside(admin)).Delete("/api/documents/1"), 403, "csrf")
 }

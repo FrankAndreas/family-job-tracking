@@ -304,3 +304,67 @@ func TestRenameNeverOverwrites(t *testing.T) {
 		t.Errorf("a placeholder is left: %v", err)
 	}
 }
+
+// tests/test_documents.py, its part about the files.
+
+func TestCategoryTablesAgree(t *testing.T) {
+	if !slices.Equal(files.Categories, []string{"letter", "cv", "report", "certificate", "other"}) {
+		t.Error(files.Categories)
+	}
+	if len(files.CategoryLabels) != len(files.Categories) {
+		t.Error(files.CategoryLabels)
+	}
+	for _, category := range files.Categories {
+		if _, ok := files.CategoryLabels[category]; !ok {
+			t.Errorf("no label of %q", category)
+		}
+		if _, _, err := store(t).Document(category, day, "x", "x.pdf", text("x")); err != nil {
+			t.Errorf("no folder of %q: %v", category, err)
+		}
+	}
+	got := written(t)(store(t).Document("report", day, "x", "x", text("x")))
+	if !strings.HasPrefix(got, "_unterlagen/zeugnis/") {
+		t.Error(got)
+	}
+}
+
+func TestStoreDocumentNamesTheFileAfterTitleAndDate(t *testing.T) {
+	s, on := store(t), stored.Date{Time: time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)}
+	path := written(t)(s.Document("report", on, "Zeugnis 2. Sek, 1. Semester", "scan.PDF", text("x")))
+	wantPath(t, path, "_unterlagen/zeugnis/2026-07-01_zeugnis_Zeugnis-2-Sek-1-Semester.pdf")
+	wantContent(t, s, path, "x")
+	again := written(t)(s.Document("report", on, "Zeugnis 2. Sek, 1. Semester", "scan.pdf", text("y")))
+	wantPath(t, again, "_unterlagen/zeugnis/2026-07-01_zeugnis_Zeugnis-2-Sek-1-Semester_2.pdf")
+}
+
+func TestStoreDocumentTitleWithDotsAndSlashesKeepsTheExtension(t *testing.T) {
+	on := stored.Date{Time: time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)}
+	path := written(t)(store(t).Document("certificate", on, "Multicheck 2./3. Teil", "IMG_1234.heic", text("x")))
+	wantPath(t, path, "_unterlagen/zertifikat/2026-03-05_zertifikat_Multicheck-2-3-Teil.heic")
+}
+
+func TestStoreDocumentWithoutExtension(t *testing.T) {
+	path := written(t)(store(t).Document("other", day, "Notizen", "notes", text("x")))
+	if !strings.HasSuffix(path, "_andere_Notizen") {
+		t.Error(path)
+	}
+}
+
+func TestMoveDocumentToAnotherCategory(t *testing.T) {
+	s, on := store(t), stored.Date{Time: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)}
+	path := written(t)(s.Document("other", on, "Stellwerk", "s.pdf", text("x")))
+	moved, err := s.MoveDocument(path, "certificate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPath(t, moved, "_unterlagen/zertifikat/2026-01-02_zertifikat_Stellwerk.pdf")
+	wantContent(t, s, moved, "x")
+	if at, _ := s.Absolute(path); exists(at) {
+		t.Error("still there")
+	}
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
