@@ -23,6 +23,9 @@ import (
 	"github.com/frankandreas/family-hub/go/hub/fakehub"
 
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/apitest"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/db"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/db/q"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/reminders"
 )
 
 const admin = apitest.Admin
@@ -911,4 +914,42 @@ func TestChangesFromOutsideNeedTheHeaderForUploadsAndDeletesToo(t *testing.T) {
 		apitest.File{Field: "file", Name: "cv.pdf", ContentType: "application/pdf", Content: []byte("%PDF")})
 	wantRefusal(t, refused, 403, "csrf")
 	wantRefusal(t, w.Client(outside(admin)).Delete("/api/documents/1"), 403, "csrf")
+}
+
+func TestRemovedPersonGetsNoReminders(t *testing.T) {
+	w := apitest.New(t)
+	me := w.Client(w.Login(admin))
+	w.CreateUser("Sohn", false, map[string]any{"email": "sohn@example.ch", "wants_reminders": true})
+	w.RemoveFromHub("Sohn")
+	me.Get("/api/users").Want(200)
+	var found []string
+	err := db.InTx(t.Context(), w.DB, func(tx *q.Queries) (err error) {
+		found, err = reminders.Recipients(t.Context(), tx)
+		return err
+	})
+	if err != nil || slices.Contains(found, "sohn@example.ch") {
+		t.Errorf("recipients %v %v", found, err)
+	}
+}
+
+func TestMissingAddressHintPointsToTheHub(t *testing.T) {
+	w := apitest.New(t)
+	w.Login(admin)
+	w.CreateUser("Sohn", false, nil)
+	w.RemoveFromHub("Sohn")
+	w.Hub.ShareEmails(true)
+	w.Login(admin)
+	me := w.Client(w.Login(admin))
+	me.Get("/api/users").Want(200)
+	inbound, _ := integrations(t, me)
+	var warnings []string
+	for _, warning := range inbound["warnings"].([]any) {
+		warnings = append(warnings, warning.(string))
+	}
+	all := strings.Join(warnings, " ")
+	// Someone removed in the hub isn't listed; the address is added (and confirmed) in the hub
+	if !strings.Contains(all, "Ohne E-Mail-Adresse: Admin.") || !strings.Contains(all, "Familien-Hub") ||
+		strings.Contains(all, "Sohn") {
+		t.Errorf("%q", all)
+	}
 }

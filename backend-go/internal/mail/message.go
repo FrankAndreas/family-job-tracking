@@ -341,7 +341,7 @@ func (p *Part) Text(name string) (string, bool) {
 		return "", false
 	}
 	p.look(value)
-	return replaceInvalid([]byte((&hp{}).unstructured(value).str())), true
+	return ReplaceInvalid([]byte((&hp{}).unstructured(value).str())), true
 }
 
 // Texts are str() of all unstructured headers of this name.
@@ -350,7 +350,7 @@ func (p *Part) Texts(name string) []string {
 	for _, h := range p.headers {
 		if strings.EqualFold(h.name, name) {
 			p.look(h.value)
-			out = append(out, replaceInvalid([]byte((&hp{}).unstructured(h.value).str())))
+			out = append(out, ReplaceInvalid([]byte((&hp{}).unstructured(h.value).str())))
 		}
 	}
 	return out
@@ -385,14 +385,14 @@ func (p *Part) MessageID() string {
 		return ""
 	}
 	p.look(value)
-	return replaceInvalid([]byte((&hp{}).messageID(value).str()))
+	return ReplaceInvalid([]byte((&hp{}).messageID(value).str()))
 }
 
 // Date is the Date header as it stands, "" for none.
 func (p *Part) Date() string {
 	value, _ := p.get("Date")
 	p.look(value)
-	return replaceInvalid([]byte(value))
+	return ReplaceInvalid([]byte(value))
 }
 
 // mime reads a Content-Type or Content-Disposition header and keeps its parameters.
@@ -414,7 +414,7 @@ func (p *Part) mime(name string) []param {
 		} else {
 			_, header = h.contentDisposition(value)
 		}
-		params = headerParams(replaceInvalid([]byte(header.head + header.params)))
+		params = headerParams(ReplaceInvalid([]byte(header.head + header.params)))
 	}
 	p.params[name] = params
 	return params
@@ -441,7 +441,7 @@ func (p *Part) ContentType() string {
 		p.look(value)
 		header := (&hp{}).contentType(value)
 		// _splitparam: the header as str() writes it, up to its first ";"
-		head, _, _ := strings.Cut(replaceInvalid([]byte(header.head+header.params)), ";")
+		head, _, _ := strings.Cut(ReplaceInvalid([]byte(header.head+header.params)), ";")
 		kind = lower(strip(head))
 		if strings.Count(kind, "/") != 1 {
 			kind = "text/plain"

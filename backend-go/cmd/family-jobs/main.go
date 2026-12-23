@@ -23,6 +23,7 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/api"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/config"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/reminders"
 )
 
 func main() {
@@ -69,6 +70,7 @@ func serve(ctx context.Context, args []string) error {
 	defer listener.Close() // for a start that fails; app.serve closes it itself
 	// Only now: with the port taken, another instance could be writing one
 	api.RemoveLeftUploads()
+	api.RemoveLeftExports()
 	dossiers := api.NewDossier(settings)
 	if err := dossiers.Fresh(); err != nil {
 		return err
@@ -83,11 +85,22 @@ func serve(ctx context.Context, args []string) error {
 	}
 	client := api.NewHubClient()
 	settings.LogSummary(client)
+	remind := &reminders.Service{DB: conn, Settings: settings}
 	a := &app{
 		conn:    conn,
-		handler: api.New(api.Deps{DB: conn, Settings: settings, Hub: client, Dossier: dossiers}),
+		handler: api.New(api.Deps{DB: conn, Settings: settings, Hub: client, Dossier: dossiers, Reminders: remind}),
 		// A qpdf that still runs ends with the app
 		stop: dossiers.Runner.Stop,
+		// A mail on its way gets the rest of the stop's time, and its result is stored
+		drain: remind.Shutdown,
+	}
+	if settings.RemindersConfigured() {
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			remind.Loop(ctx)
+		}()
+		a.background = append(a.background, ended)
 	}
 	return a.serve(ctx, listener, stopWithin)
 }
@@ -103,6 +116,8 @@ type app struct {
 	background []<-chan struct{}
 	// stop ends what still runs once the requests have had their time (nil: nothing)
 	stop func()
+	// drain lets what is being sent finish until its context ends, then cancels it (nil: nothing)
+	drain func(context.Context)
 }
 
 // serve answers the listener's requests until ctx ends. Then it takes no more and lets those running finish, up to
@@ -125,6 +140,9 @@ func (a *app) serve(ctx context.Context, listener net.Listener, grace time.Durat
 	}
 	if a.stop != nil {
 		a.stop()
+	}
+	if a.drain != nil {
+		a.drain(stopping)
 	}
 	// Only after the stop: when the server failed, ctx goes on, and closing the database ends the work
 	if ctx.Err() != nil {

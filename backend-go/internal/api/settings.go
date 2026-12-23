@@ -1,4 +1,4 @@
-// settings_api.py's settings, and settings_store.py. The integrations and the export are task 8.
+// settings_api.py's settings, and settings_store.py.
 
 package api
 
@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/db"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db/q"
 )
 
@@ -28,12 +29,7 @@ type SettingsPatch struct {
 type settingsOutput struct{ Body SettingsOut }
 
 // getSettings is the single settings row, created with defaults on first use.
-func getSettings(ctx context.Context, tx *q.Queries) (q.Setting, error) {
-	if err := tx.EnsureSettings(ctx); err != nil {
-		return q.Setting{}, err
-	}
-	return tx.GetSettings(ctx)
-}
+func getSettings(ctx context.Context, tx *q.Queries) (q.Setting, error) { return db.Settings(ctx, tx) }
 
 func settingsOut(row q.Setting) SettingsOut {
 	return SettingsOut{FollowupDays: row.FollowupDays, ReminderTime: row.ReminderTime, InboundAddress: row.InboundAddress}

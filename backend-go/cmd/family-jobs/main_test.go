@@ -573,3 +573,27 @@ func TestRestoreWarnsAboutPeopleNeverLinkedToTheHub(t *testing.T) {
 		})
 	}
 }
+
+// What is being sent gets the rest of the stop's time, after the requests and before the database is closed.
+func TestWhatIsBeingSentIsWaitedForBeforeTheDatabaseCloses(t *testing.T) {
+	conn := opened(t, environment(t))
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	drained := false
+	a := &app{conn: conn, handler: http.NotFoundHandler(), drain: func(stopping context.Context) {
+		drained = true
+		if err := stopping.Err(); err != nil {
+			t.Errorf("no time left: %v", err)
+		}
+		if err := conn.Ping(); err != nil {
+			t.Errorf("the database: %v", err)
+		}
+	}}
+	if err := a.serve(ctx, listener, 5*time.Second); err != nil || !drained {
+		t.Errorf("drained %v, %v", drained, err)
+	}
+}

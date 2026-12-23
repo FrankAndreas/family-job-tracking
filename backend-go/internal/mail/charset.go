@@ -83,7 +83,7 @@ func decode(b []byte, charset string, keep bool) (string, bool) {
 		if keep {
 			return string(b), true
 		}
-		return replaceInvalid(b), true
+		return ReplaceInvalid(b), true
 	case "utf_16", "utf_16_le", "utf_16_be":
 		return decodeUTF16(b, codec), true
 	case "utf_32", "utf_32_le", "utf_32_be":
@@ -169,9 +169,9 @@ func decodeUTF32(b []byte, codec string) string {
 	return out.String()
 }
 
-// replaceInvalid is Python's errors="replace" for UTF-8: one U+FFFD for each longest start of a character that is
+// ReplaceInvalid is Python's errors="replace" for UTF-8: one U+FFFD for each longest start of a character that is
 // broken off, and one for every other wrong byte.
-func replaceInvalid(b []byte) string {
+func ReplaceInvalid(b []byte) string {
 	if utf8.Valid(b) {
 		return string(b)
 	}

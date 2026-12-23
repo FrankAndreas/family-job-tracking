@@ -34,7 +34,7 @@ func (h *hp) addressText(value string) string {
 			groups = append(groups, mailboxText(t))
 		}
 	}
-	return replaceInvalid([]byte(strings.Join(groups, ", ")))
+	return ReplaceInvalid([]byte(strings.Join(groups, ", ")))
 }
 
 // displayName is DisplayName.display_name: the phrase without the white space around it.

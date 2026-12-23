@@ -63,11 +63,13 @@ func Derive(events []Event) string {
 	return found
 }
 
-const day = 24 * time.Hour
+// A day in microseconds, the finest a stored time has. Not a time.Duration: that ends after 292 years, and a date
+// somebody typed wrong (0202 for 2020) is further back.
+const day = int64(24 * time.Hour / time.Microsecond)
 
 // DaysSince is the number of whole days from when to now, never below 0.
 func DaysSince(when, now time.Time) int {
-	return max(0, int(now.Sub(when)/day))
+	return int(max(0, (now.UnixMicro()-when.UnixMicro())/day))
 }
 
 // IsDue says whether to follow up: still active, and nothing has happened for more than followupDays.
@@ -76,5 +78,5 @@ func IsDue(status string, archived bool, events []Event, followupDays int, now t
 		return false
 	}
 	last, ok := Latest(events)
-	return ok && now.Sub(last.OccurredAt) > time.Duration(followupDays)*day
+	return ok && now.UnixMicro()-last.OccurredAt.UnixMicro() > int64(followupDays)*day
 }
