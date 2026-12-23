@@ -20,6 +20,7 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/auth"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db/q"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db/stored"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/inbound"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/localtime"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/pytext"
 )
@@ -224,6 +225,33 @@ func (s *server) createEvent(ctx context.Context, in *struct {
 	return out, nil
 }
 
+// deleteEvent removes an entry and its files. The e-mail of one stays: back to the inbox, so it can be assigned again.
+func (s *server) deleteEvent(ctx context.Context, id int64) error {
+	held := s.mail.Hold()
+	defer held.Release()
+	var event q.Event
+	if err := s.inTx(ctx, func(ctx context.Context, tx *q.Queries) (err error) {
+		event, err = storedEvent(ctx, tx, id)
+		return err
+	}); err != nil {
+		return err
+	}
+	remove := func(ctx context.Context, tx *q.Queries) error {
+		// Again: its application may have gone meanwhile
+		if _, err := storedEvent(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := s.deleteEventFiles(ctx, tx, id); err != nil {
+			return inbound.Private(err)
+		}
+		return tx.DeleteEvent(ctx, id)
+	}
+	if event.EmailID.Valid {
+		return held.Unassign(ctx, event.EmailID.Int64, remove)
+	}
+	return s.inTx(ctx, remove)
+}
+
 // deleteEventFiles removes the files of an event.
 func (s *server) deleteEventFiles(ctx context.Context, tx *q.Queries, id int64) error {
 	attachments, err := tx.AttachmentsOfEvent(ctx, sql.NullInt64{Int64: id, Valid: true})
@@ -276,16 +304,7 @@ func (s *server) eventRoutes() {
 
 	huma.Register(s.api, s.route("delete_event", http.MethodDelete, one, "applications"),
 		func(ctx context.Context, in *EventPath) (*struct{}, error) {
-			return nil, s.inTx(ctx, func(ctx context.Context, tx *q.Queries) error {
-				if _, err := storedEvent(ctx, tx, in.EventID); err != nil {
-					return err
-				}
-				// Task 6: the event's e-mail goes back to the inbox here (inbound.unassign)
-				if err := s.deleteEventFiles(ctx, tx, in.EventID); err != nil {
-					return err
-				}
-				return tx.DeleteEvent(ctx, in.EventID)
-			})
+			return nil, s.deleteEvent(ctx, in.EventID)
 		})
 }
 

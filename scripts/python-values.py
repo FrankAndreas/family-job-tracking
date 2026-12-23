@@ -35,7 +35,7 @@ os.environ["TZ"] = "Europe/Zurich"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app import files, models, pagetitle, suggestions, timeutil, upgrade  # noqa: E402
+from app import files, inbound, models, pagetitle, suggestions, timeutil, upgrade  # noqa: E402
 from sqlalchemy import create_engine  # noqa: E402
 from starlette.responses import FileResponse  # noqa: E402
 
@@ -432,6 +432,96 @@ def page_urls():
     return {
         "split": [split(u) for u in invented_links()],
         "join": [join(b, l) for b in bases for l in locations],
+    }
+
+
+@table("inbound/testdata/forwards.json")
+def forwards():
+    """inbound.is_forward of subjects, and inbound.forwarded_sender of forwarded mails' texts."""
+    nbsp = "\u00a0"
+    subjects = [
+        "WG: Ihre Bewerbung", "Wg: Ihre Bewerbung", "wg:ohne Leerzeichen", "  WG : Abstand davor", "WG\t: Tabulator",
+        f"WG{nbsp}: geschuetzt", f"{nbsp}Fwd: geschuetzt davor", "FW: Re: Ihre Bewerbung", "Fw: x", "FWD: x", "fwd : x",
+        "Fwd:", "Re: WG: x", "AW: x", "TR: Votre candidature", "I: La tua candidatura", "Rif: x", "Weitergeleitet: x",
+        "WGx: x", "xWG: x", "Forward: x", "F: x", "FWDD: x", "WG x", "", ":", "\u2003WG: em space", "\u200bWG: zero width",
+        "\ufeffFwd: byte order mark", "\u0085Fwd: next line", "\u001cFwd: file separator", "\u3000WG\u3000: ideographic",
+        "\uff37\uff27: full width", "W\u0047: x", "Fwd\uff1a full width colon", "[WG: x]", "> Fwd: x", "\n\nFwd: after lines",
+        "Réponse: x", "Fwd : Votre candidature", "WG: Zürich – Lehrstelle", "VS: x", "ENC: x",
+    ]
+    bodies = [
+        "Von: Personal Migros <HR@migros.ch>\nDate: heute",
+        "From: Personal Migros <hr@migros.ch>",
+        "De : Service RH <rh@migros.ch>",
+        "Da: Ufficio <ufficio@migros.ch>",
+        "De: rh@migros.ch",
+        "Hallo\n\n---------- Forwarded message ---------\nVon: Jörg Müller <joerg.mueller@muellerbau.ch>\n",
+        "> Von: Zoë Keller <zoe@keller-ag.ch>",
+        ">> From: hr@migros.ch",
+        "> > *From:* HR <hr@migros.ch>",
+        "*Von:* HR <hr@migros.ch>",
+        "**Von: hr@migros.ch**",
+        "  \t Von:\thr@migros.ch",
+        f"{nbsp}{nbsp}Von:{nbsp}HR{nbsp}<hr@migros.ch>",
+        f"Von{nbsp}: hr@migros.ch",
+        "Von:\n\nhr@migros.ch",
+        "Von:\r\nHR <hr@migros.ch>\r\n",
+        "Von: HR\r\n<hr@migros.ch>",
+        "Von: Personal\nAn: sohn@example.ch",
+        "Er schrieb Von: hr@migros.ch",
+        "Text\nDavon: hr@migros.ch",
+        "Text\nvon: dem Chef weiss ich nichts\nVon: hr@migros.ch",
+        "Von: niemand\nFrom: nobody\nvon: <kaputt>\nVON: HR <Personal@Migros.CH>",
+        "Von: <hr@migros.ch>",
+        "Von: hr@migros.ch (Personal)",
+        "Von: \"Meier, Hans\" <hans.meier@migros.ch>",
+        "Von: hans@migros.ch <chef@coop.ch>",
+        "Von: HR [mailto:hr@migros.ch]",
+        "Von: HR <mailto:hr@migros.ch>",
+        "Von: <hr @migros.ch> oder info@migros.ch",
+        "Von: <a@b> x@y.ch",
+        "Von: <a@b>",
+        "Von: a@b",
+        "Von: a@b.c.d.ch.",
+        "Von: o'neil+jobs@firma.co.uk",
+        "Von: jürg.müller@zürich-versicherung.ch",
+        "Von: JÜRG@ZÜRICH.CH",
+        "Von: İnfo@İstanbul.example",
+        "Von: ΟΔΟΣ@ΟΔΟΣ.example",
+        "Von: info@bäckerei-müller.ch",
+        "Von: Jürg <info@bäckerei_müller.ch>",
+        "Von: ju\u0308rg@migros.ch",
+        "Von: x²@½.ch",
+        "Von: 名@株式会社.jp",
+        "Von: _a-b.c@d_e.ch",
+        "Von: @migros.ch",
+        "Von: hr@.ch",
+        "Von: hr@migros..ch",
+        f"Von: <hr@migros.ch{nbsp}>",
+        f"Von: hr{nbsp}@migros.ch",
+        "Von: <hr@migros.ch\u2028>",
+        "Von\u2028: hr@migros.ch",
+        "x\u2028Von: hr@migros.ch",
+        "x\rVon: hr@migros.ch",
+        "x\x0bVon: hr@migros.ch",
+        "\x0cVon: hr@migros.ch",
+        "\u3000\u2003Von: hr@migros.ch",
+        "\u200bVon: hr@migros.ch",
+        "Vоn: hr@migros.ch",
+        "von : hr@migros.ch",
+        "fRoM: hr@migros.ch",
+        "Von: \nAn: hr@migros.ch",
+        "Von:   ",
+        "Von:",
+        "",
+        "\n\n> \n> Von: Sohn <sohn@example.ch>\n> An: hr@migros.ch",
+        "Absender: hr@migros.ch",
+        "-----Ursprüngliche Nachricht-----\nVon: Personal <hr@migros.ch>\nGesendet: Montag\nAn: sohn@example.ch",
+        "Begin forwarded message:\n\n> From: Personal <hr@migros.ch>\n> Subject: x",
+        "-------- Original-Nachricht --------\nBetreff: x\nVon: hr@migros.ch",
+    ]
+    return {
+        "subjects": [{"subject": s, "forward": inbound.is_forward(s)} for s in subjects],
+        "bodies": [{"body": b, "sender": inbound.forwarded_sender(b)} for b in bodies],
     }
 
 

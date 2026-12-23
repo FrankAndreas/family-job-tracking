@@ -22,6 +22,7 @@ import (
 
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/apierr"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db/q"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/inbound"
 )
 
 // AttachmentPath is the file of the path.
@@ -80,6 +81,9 @@ func (s *server) attachmentRoutes() {
 
 	huma.Register(s.api, s.route("delete_attachment", http.MethodDelete, one, "applications"),
 		func(ctx context.Context, in *AttachmentPath) (*struct{}, error) {
+			// An e-mail's file may be on the move
+			held := s.mail.Hold()
+			defer held.Release()
 			return nil, s.inTx(ctx, func(ctx context.Context, tx *q.Queries) error {
 				row, err := storedAttachment(ctx, tx, in.AttachmentID)
 				if err != nil {
@@ -87,7 +91,7 @@ func (s *server) attachmentRoutes() {
 				}
 				// The file before the row, as Python does (spec "Python's faults")
 				if err := s.files().Delete(row.Path); err != nil {
-					return err
+					return inbound.Private(err)
 				}
 				return tx.DeleteAttachment(ctx, row.ID)
 			})
@@ -107,7 +111,7 @@ func serveFile(w http.ResponseWriter, r *http.Request, path, contentType, name s
 		info, err = file.Stat()
 	}
 	if err != nil {
-		slog.Error("A file can't be sent", "error", err)
+		slog.Error("A file can't be sent", "error", inbound.Private(err))
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}

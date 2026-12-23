@@ -271,3 +271,36 @@ func TestStoresAndMovesAtOnceNeverShareAName(t *testing.T) {
 		t.Errorf("%d names, %v", len(seen), contents)
 	}
 }
+
+func TestRenameNeverOverwrites(t *testing.T) {
+	s := store(t)
+	old := written(t)(s.ForCompany("Migros", day, "a.pdf", text("old")))
+	moved, err := s.MoveToInbox(old, "migros.ch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Someone else's file has the name by now
+	other := written(t)(s.ForCompany("Migros", day, "a.pdf", text("other")))
+	wantPath(t, other, old)
+	if err := s.Rename(moved, old); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("Rename onto a file: %v", err)
+	}
+	wantContent(t, s, other, "other")
+	wantContent(t, s, moved, "old")
+	got, err := s.PutBack(moved, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPath(t, got, "migros/2026-10-15_migros_a_2.pdf")
+	wantContent(t, s, got, "old")
+	wantContent(t, s, other, "other")
+	// What isn't there can't be moved back, and no empty file is left in its place
+	if got, err := s.PutBack("migros/nicht-da.pdf", "migros/x.pdf"); err == nil || got != "migros/nicht-da.pdf" {
+		t.Errorf("%q, %v", got, err)
+	}
+	if path, err := s.Absolute("migros/x.pdf"); err != nil {
+		t.Fatal(err)
+	} else if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a placeholder is left: %v", err)
+	}
+}
