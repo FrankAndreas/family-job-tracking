@@ -15,9 +15,15 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db/stored"
 )
 
-func url(dir string) string { return "sqlite:///" + filepath.Join(dir, "data", "jobs.db") }
+// url is the URL of data/jobs.db below dir, with the data folder, which Open doesn't make.
+func url(dir string) string {
+	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o755); err != nil {
+		panic(err)
+	}
+	return "sqlite:///" + filepath.Join(dir, "data", "jobs.db")
+}
 
-// opened is an empty database in a folder that does not exist yet.
+// opened is an empty database.
 func opened(t *testing.T) *sql.DB {
 	t.Helper()
 	conn, err := db.Open(url(t.TempDir()))
@@ -231,6 +237,9 @@ func TestOpenRefusesWhatIsNoSQLiteFile(t *testing.T) {
 func TestStoredLikePython(t *testing.T) {
 	// The relative URL the compose file sets
 	t.Chdir(t.TempDir())
+	if err := os.Mkdir("data", 0o755); err != nil {
+		t.Fatal(err)
+	}
 	conn, err := db.Open("sqlite:///./data/jobs.db")
 	if err != nil {
 		t.Fatal(err)

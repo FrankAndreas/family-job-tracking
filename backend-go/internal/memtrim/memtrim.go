@@ -1,6 +1,6 @@
-// Package memtrim gives memory back after a large upload. A file or a mail of up to 25 MiB, and a photo's decoded pixels,
-// leave Go's heap larger than the process needs, and glibc (SQLite's blob copy) keeps what it freed; neither returns it by itself on a
-// small machine, so a second after the last large request both are told to.
+// Package memtrim gives memory back after a large upload. A file or a mail of up to 25 MiB, and a photo's decoded
+// pixels, leave Go's heap larger than the process needs, and glibc (SQLite's blob copy) keeps what it freed; neither
+// returns it by itself on a small machine, so a second after the last large request both are told to.
 //
 // From the budget's backend-go, c6e67bc.
 package memtrim

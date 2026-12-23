@@ -11,8 +11,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -26,11 +24,12 @@ import (
 //go:embed create.sql
 var createSchema string
 
-// Open opens the database of a URL (sqlite:///relative.db, sqlite:////absolute.db), creating its
-// folder. Every connection enforces foreign keys; there is exactly one connection, which serialises all access
-// (SQLite allows one writer anyway, and the default rollback journal blocks readers during a write: one handle
-// avoids "database is locked" without retries). No WAL. A transaction takes the write lock at its start, waiting for
-// another process (a command beside the server): taking it only after a read would fail at once.
+// Open opens the database of a URL (sqlite:///relative.db, sqlite:////absolute.db). Its folder must exist, as in
+// Python: a mistyped path must not start an empty app. Every connection enforces foreign keys; there is exactly one
+// connection, which serialises all access (SQLite allows one writer anyway, and the default rollback journal blocks
+// readers during a write: one handle avoids "database is locked" without retries). No WAL. A transaction takes the
+// write lock at its start, waiting for another process (a command beside the server): taking it only after a read would
+// fail at once.
 func Open(url string) (*sql.DB, error) {
 	const prefix = "sqlite:///"
 	path, ok := strings.CutPrefix(url, prefix)
@@ -40,9 +39,6 @@ func Open(url string) (*sql.DB, error) {
 	dsn := "file::memory:"
 	if path != ":memory:" {
 		// A path with "?" or "#" is not supported (the driver would read it as DSN options)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return nil, fmt.Errorf("db: %w", err)
-		}
 		dsn = "file:" + path
 	}
 	conn, err := sql.Open("sqlite3", dsn+"?_foreign_keys=on&_busy_timeout=5000&_txlock=immediate")
@@ -108,7 +104,8 @@ func create(conn *sql.DB) error {
 // InTx runs fn in a transaction: committed when fn returns nil, rolled back when it returns an error or panics (the
 // panic goes on). There is one database connection: inside fn use the tx, never the *sql.DB, which would wait for
 // the connection the transaction holds. A write must run with a detached context (context.WithoutCancel of the
-// request's), so it finishes when the client hangs up instead of being rolled back half way. When ctx ends before the commit, the error is ctx's.
+// request's), so it finishes when the client hangs up instead of being rolled back half way. When ctx ends before
+// the commit, the error is ctx's.
 func InTx(ctx context.Context, conn *sql.DB, fn func(tx *q.Queries) error) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
