@@ -7,9 +7,11 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -102,6 +104,24 @@ func (b *watchedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// endMark notes that a multipart form's last delimiter has gone by. Go's reader tells a form without one, cut off in a
+// part's header, only by chance from a whole one.
+type endMark struct {
+	io.ReadCloser
+	mark, tail []byte
+	seen       bool
+}
+
+func (e *endMark) Read(p []byte) (int, error) {
+	n, err := e.ReadCloser.Read(p)
+	if !e.seen && n > 0 {
+		window := append(e.tail, p[:n]...)
+		e.seen = bytes.Contains(window, e.mark)
+		e.tail = append([]byte(nil), window[max(0, len(window)-len(e.mark)+1):]...)
+	}
+	return n, err
+}
+
 // giveMemoryBack is memtrim.Soon.
 var giveMemoryBack = memtrim.Soon
 
@@ -130,6 +150,10 @@ func readUploads(r *http.Request, fields ...string) (form *uploadForm, err error
 
 func readMultipart(r *http.Request, form *uploadForm, fields []string) error {
 	invalid := badForm("Invalid multipart data.")
+	// A content type without a boundary is refused by the reader
+	_, options, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	end := &endMark{ReadCloser: r.Body, mark: []byte("--" + options["boundary"] + "--")}
+	r.Body = end
 	reader, err := r.MultipartReader()
 	if errors.Is(err, http.ErrMissingBoundary) {
 		return badForm("Missing boundary in multipart.")
@@ -140,7 +164,7 @@ func readMultipart(r *http.Request, form *uploadForm, fields []string) error {
 	texts, uploads := 0, 0
 	for {
 		part, err := reader.NextRawPart()
-		if unfinished(err) {
+		if err == io.EOF && end.seen {
 			return nil
 		}
 		if err != nil {
@@ -175,17 +199,14 @@ func readMultipart(r *http.Request, form *uploadForm, fields []string) error {
 		if err == nil {
 			_, err = io.Copy(io.Discard, part)
 		}
-		// A part that didn't arrive whole is none
+		// A part that didn't arrive whole makes the form a wrong one: saved without it, the file would be missing unnoticed
 		var disk *os.PathError
 		if err != nil {
 			if value.path != "" {
 				_ = os.Remove(value.path)
 			}
-			switch {
-			case errors.As(err, &disk):
+			if errors.As(err, &disk) {
 				return err
-			case unfinished(err):
-				return nil
 			}
 			return invalid
 		}
@@ -226,9 +247,6 @@ func spool(part io.Reader) (path string, size int64, err error) {
 	size, err = io.Copy(files.Writer(file), io.LimitReader(part, maxUploadBytes+1))
 	return file.Name(), size, errors.Join(err, file.Close())
 }
-
-// unfinished: the form is over, with its last delimiter or without.
-func unfinished(err error) bool { return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) }
 
 func readURLEncoded(body io.Reader, form *uploadForm, fields []string) error {
 	in := bufio.NewReader(body)

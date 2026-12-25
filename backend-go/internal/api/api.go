@@ -55,6 +55,8 @@ type server struct {
 	mail *inbound.Service
 	// routes are all of them, "GET /path"
 	routes []string
+	// exporting holds a token while an export is written: each takes as much room as all files
+	exporting chan struct{}
 }
 
 // handle registers a route beside Huma, the only way to do so.
@@ -104,7 +106,7 @@ func build(deps Deps) (*server, *http.ServeMux) {
 		deps.Reminders = &reminders.Service{DB: deps.DB, Settings: deps.Settings, Now: deps.Now}
 	}
 	mux := http.NewServeMux()
-	s := &server{Deps: deps}
+	s := &server{Deps: deps, exporting: make(chan struct{}, 1)}
 	if s.Dossier == nil {
 		s.Dossier = NewDossier(deps.Settings)
 	}

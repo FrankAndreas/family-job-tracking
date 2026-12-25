@@ -23,6 +23,8 @@ var (
 
 		"::1/128", "::/128", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20",
 		"fc00::/7", "fe80::/10", "ff00::/8",
+		// Python takes the old addresses of a site for public
+		"fec0::/10",
 	)
 	publicInThem = prefixes(
 		"192.0.0.9/32", "192.0.0.10/32",
@@ -30,13 +32,14 @@ var (
 	)
 )
 
-// carriers are the IPv6 blocks whose last 32 bits are an IPv4 address: NAT64 and the old IPv4-compatible form.
-var carriers = prefixes("64:ff9b::/96", "::/96")
+// carriers are the IPv6 blocks whose last 32 bits are an IPv4 address: NAT64, the old IPv4-compatible form
+// and the IPv4-translated one (SIIT).
+var carriers = prefixes("64:ff9b::/96", "::/96", "::ffff:0:0:0/96")
 
 // IsPublic tells whether the address is on the public internet: Python's is_global and not is_multicast, of an IPv4
 // address written as IPv6 (::ffff:1.2.3.4) what holds for the IPv4 one. A zone ("%eth0") counts for nothing.
 //
-// Deliberately stricter than Python's is_global for NAT64 and IPv4-compatible addresses: the IPv4 address inside must
+// Deliberately stricter than Python's is_global for NAT64, IPv4-compatible and IPv4-translated addresses: the IPv4 address inside must
 // be public, too, so 64:ff9b::192.168.1.1 doesn't lead into the home network. 6to4 (2002::/16) and Teredo (2001::/32)
 // carry IPv4 addresses as well; they are refused as a whole, as in Python.
 func IsPublic(address netip.Addr) bool {

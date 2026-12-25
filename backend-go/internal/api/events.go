@@ -236,29 +236,33 @@ func (s *server) deleteEvent(ctx context.Context, id int64) error {
 	}); err != nil {
 		return err
 	}
-	remove := func(ctx context.Context, tx *q.Queries) error {
+	var paths []string
+	remove := func(ctx context.Context, tx *q.Queries) (err error) {
 		// Again: its application may have gone meanwhile
 		if _, err := storedEvent(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := s.deleteEventFiles(ctx, tx, id); err != nil {
-			return inbound.Private(err)
+		if paths, err = eventFiles(ctx, tx, id); err != nil {
+			return err
 		}
 		return tx.DeleteEvent(ctx, id)
 	}
+	var err error
 	if event.EmailID.Valid {
-		return held.Unassign(ctx, event.EmailID.Int64, remove)
+		err = held.Unassign(ctx, event.EmailID.Int64, remove)
+	} else {
+		err = s.inTx(ctx, remove)
 	}
-	return s.inTx(ctx, remove)
+	if err == nil {
+		s.deleteFiles(paths)
+	}
+	return err
 }
 
-// deleteEventFiles removes the files of an event.
-func (s *server) deleteEventFiles(ctx context.Context, tx *q.Queries, id int64) error {
+// eventFiles are the paths of an event's files.
+func eventFiles(ctx context.Context, tx *q.Queries, id int64) ([]string, error) {
 	attachments, err := tx.AttachmentsOfEvent(ctx, sql.NullInt64{Int64: id, Valid: true})
-	if err != nil {
-		return err
-	}
-	return s.deleteFiles(attachments)
+	return pathsOf(attachments), err
 }
 
 func (s *server) eventRoutes() {

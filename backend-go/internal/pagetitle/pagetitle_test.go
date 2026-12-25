@@ -385,6 +385,8 @@ func TestAddressesAsPython(t *testing.T) {
 	stricter := map[string]bool{
 		"::2": true, "::192.168.1.1": true,
 		"64:ff9b::192.168.1.1": true, "64:ff9b::": true, "64:ff9b::ffff:ffff": true,
+		// Old addresses of a site
+		"fec0::": true, "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff": true,
 	}
 	for _, c := range values.Addresses {
 		address, err := netip.ParseAddr(c.Address)
@@ -406,6 +408,8 @@ func TestAddressesWithAnIPv4AddressInside(t *testing.T) {
 	for address, want := range map[string]bool{
 		// NAT64
 		"64:ff9b::192.168.1.1": false, "64:ff9b::10.0.0.1": false, "64:ff9b::127.0.0.1": false, "64:ff9b::9.9.9.9": true,
+		// IPv4-translated
+		"::ffff:0:192.168.1.1": false, "::ffff:0:127.0.0.1": false, "::ffff:0:9.9.9.9": true,
 		// IPv4-compatible
 		"::192.168.1.1": false, "::10.0.0.1": false, "::127.0.0.1": false, "::9.9.9.9": true,
 		// 6to4: Python refuses all of it, the public ones included, and so it stays

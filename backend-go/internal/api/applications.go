@@ -23,7 +23,6 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db/q"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/db/stored"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/files"
-	"github.com/frankandreas/family-job-tracking/backend-go/internal/inbound"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/pytext"
 )
 
@@ -281,8 +280,9 @@ var errHasMails = errors.New("applications: it has e-mails")
 
 // deleteApplication removes an application with its timeline and e-mails.
 func (s *server) deleteApplication(ctx context.Context, id int64) error {
+	var paths []string
 	remove := func(mails bool) error {
-		return s.inTx(ctx, func(ctx context.Context, tx *q.Queries) error {
+		return s.inTx(ctx, func(ctx context.Context, tx *q.Queries) (err error) {
 			if _, err := storedApplication(ctx, tx, id); err != nil {
 				return err
 			}
@@ -295,9 +295,8 @@ func (s *server) deleteApplication(ctx context.Context, id int64) error {
 					return errHasMails
 				}
 			}
-			// The files before the rows, as Python does (spec "Python's faults")
-			if err := s.deleteApplicationFiles(ctx, tx, id); err != nil {
-				return inbound.Private(err)
+			if paths, err = applicationFiles(ctx, tx, id); err != nil {
+				return err
 			}
 			return tx.DeleteApplication(ctx, id)
 		})
@@ -308,37 +307,38 @@ func (s *server) deleteApplication(ctx context.Context, id int64) error {
 		defer held.Release()
 		err = remove(true)
 	}
+	if err == nil {
+		s.deleteFiles(paths)
+	}
 	return err
 }
 
-// deleteApplicationFiles removes the files of the application's events and e-mails.
-func (s *server) deleteApplicationFiles(ctx context.Context, tx *q.Queries, id int64) error {
+// applicationFiles are the paths of the files of the application's events and e-mails.
+func applicationFiles(ctx context.Context, tx *q.Queries, id int64) (paths []string, err error) {
 	events, err := tx.EventsOfApplication(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, event := range events {
-		if err := s.deleteEventFiles(ctx, tx, event.ID); err != nil {
-			return err
+		found, err := eventFiles(ctx, tx, event.ID)
+		if err != nil {
+			return nil, err
 		}
+		paths = append(paths, found...)
 	}
 	emails, err := tx.EmailsOfApplication(ctx, sql.NullInt64{Int64: id, Valid: true})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, email := range emails {
 		attachments, err := tx.AttachmentsOfEmail(ctx, sql.NullInt64{Int64: email.ID, Valid: true})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := s.deleteFiles(attachments); err != nil {
-			return err
-		}
+		paths = append(paths, pathsOf(attachments)...)
 		if email.RawPath.String != "" {
-			if err := s.files().Delete(email.RawPath.String); err != nil {
-				return err
-			}
+			paths = append(paths, email.RawPath.String)
 		}
 	}
-	return nil
+	return paths, nil
 }

@@ -8,7 +8,15 @@ const api = axios.create({ withCredentials: true, headers: { 'X-Requested-With':
 // The login ended (logged out in the hub, a new PIN): log in at the family hub, which sends the browser back here
 api.interceptors.response.use(
     (response) => response,
-    (error) => {
+    async (error) => {
+        // A download asks for a file, so the server's answer to a refused one comes as a file, too: read what it says
+        const answer = axios.isAxiosError(error) ? error.response : undefined;
+        if (answer?.data instanceof Blob && answer.data.type.includes('json')) {
+            answer.data = await answer.data
+                .text()
+                .then(JSON.parse)
+                .catch(() => undefined);
+        }
         if (axios.isAxiosError(error) && error.response?.status === 401 && !error.config?.url?.endsWith('/api/hub')) {
             void goToHub();
         }

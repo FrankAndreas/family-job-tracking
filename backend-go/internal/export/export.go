@@ -116,22 +116,49 @@ func (e *Exporter) addFiles(ctx context.Context, archive *zip.Writer) error {
 	if err != nil {
 		return err
 	}
-	found, err := list(root)
-	if err != nil {
-		return err
-	}
-	if e.listed != nil {
-		e.listed()
-	}
-	for _, rel := range found {
-		if err := ctx.Err(); err != nil {
+	// A file that is moved meanwhile, as when a mail is assigned, may be missed under both its names. So the folder is
+	// listed again until nothing is new; at some point the export ends, however busy the app is
+	added := added{names: map[string]bool{}, files: map[fileID]bool{}}
+	for pass := range 5 {
+		found, err := list(root)
+		if err != nil {
 			return err
 		}
-		if err := e.addFile(ctx, archive, root, rel); err != nil {
-			return err
+		if e.listed != nil {
+			e.listed()
+		}
+		before := len(added.names)
+		for _, rel := range found {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if added.names[rel] {
+				continue
+			}
+			if err := e.addFile(ctx, archive, root, rel, added, pass > 0); err != nil {
+				return err
+			}
+		}
+		if pass > 0 && len(added.names) == before {
+			return nil
 		}
 	}
 	return nil
+}
+
+// added are the names in the archive and the files behind them, which keep their number when they are moved.
+type added struct {
+	names map[string]bool
+	files map[fileID]bool
+}
+
+type fileID struct{ dev, ino uint64 }
+
+func idOf(info fs.FileInfo) (id fileID) {
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		id = fileID{uint64(stat.Dev), stat.Ino}
+	}
+	return id
 }
 
 // gone: there is no file (any more), or a link that leads to none.
@@ -139,8 +166,9 @@ func gone(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP)
 }
 
-// addFile adds one listed file. What is gone by now, or is no file, is left out, as in Python.
-func (e *Exporter) addFile(ctx context.Context, archive *zip.Writer, root, rel string) error {
+// addFile adds one listed file. What is gone by now, or is no file, is left out; when the folder is listed again, also
+// a file that is in the archive under its name from before.
+func (e *Exporter) addFile(ctx context.Context, archive *zip.Writer, root, rel string, added added, again bool) error {
 	path := filepath.Join(root, rel)
 	info, err := os.Lstat(path)
 	if err == nil && info.Mode()&fs.ModeSymlink != 0 {
@@ -165,6 +193,10 @@ func (e *Exporter) addFile(ctx context.Context, archive *zip.Writer, root, rel s
 		return err
 	}
 	defer file.Close()
+	if again && added.files[idOf(info)] {
+		return nil
+	}
+	added.names[rel], added.files[idOf(info)] = true, true
 	// A ZIP dates nothing before 1980
 	modified := info.ModTime().In(e.Zone)
 	if first := time.Date(1980, 1, 1, 0, 0, 0, 0, e.Zone); modified.Before(first) {

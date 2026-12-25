@@ -124,6 +124,14 @@ test('errors stay until closed', async ({ page }) => {
     await expect(alert).toHaveText('');
 });
 
+// A download that is refused says why, though the page asked for a file
+test('a refused download says why', async ({ page }) => {
+    await page.route('**/api/documents/dossier.pdf', (route) => route.fulfill({ status: 400, json: { detail: 'Keine Unterlagen gewählt' } }));
+    await page.goto('/unterlagen');
+    await page.getByRole('button', { name: 'Dossier als PDF' }).click();
+    await expect(page.getByRole('alert')).toHaveText(/Keine Unterlagen gewählt/);
+});
+
 // The duplicate warning under a pasted link: only shown when the check finds one (review 2026-11-29)
 test('a link that was already suggested', async ({ page }) => {
     await page.route('**/api/suggestions/check', (route) => route.fulfill({ json: {

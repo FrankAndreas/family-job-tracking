@@ -537,18 +537,28 @@ func TestDeleteApplicationRemovesItsMailsFiles(t *testing.T) {
 	}
 }
 
-// Python's fault, copied: the files go first; if the rows then can't be saved, they point to nothing.
-func TestFilesGoBeforeTheRows(t *testing.T) {
+// If the rows can't be deleted, their files stay.
+func TestFilesGoAfterTheRows(t *testing.T) {
 	w, me := signedIn(t)
 	headers := w.Login(admin)
 	app := w.CreateApplication(headers, "Migros", nil)
 	event := w.AddEvent(headers, app["id"], apitest.Event{Files: []apitest.File{pdfFile("cv.pdf", "x")}})
 	attachment := list(event["attachments"])[0]
-	w.Exec("CREATE TRIGGER keep BEFORE DELETE ON attachments BEGIN SELECT RAISE(ABORT, 'no'); END")
-	me.Delete("/api/attachments/" + apitest.ID(attachment)).Want(500)
-	wantRows(t, w, "attachments", 1)
-	wantNoFile(t, w, attachment["path"])
-	wantRefusal(t, me.Get("/api/attachments/"+apitest.ID(attachment)), 404, "Datei fehlt auf dem NAS")
+	document := uploaded(t, me, upload{category: "cv", name: "cv.pdf", contentType: "application/pdf", content: []byte("y")})
+	paths := []string{"/api/attachments/" + apitest.ID(attachment), "/api/events/" + apitest.ID(event), appPath(app),
+		"/api/documents/" + apitest.ID(document)}
+	for _, table := range []string{"attachments", "documents"} {
+		w.Exec("CREATE TRIGGER keep_" + table + " BEFORE DELETE ON " + table + " BEGIN SELECT RAISE(ABORT, 'no'); END")
+	}
+	for _, path := range paths {
+		me.Delete(path).Want(500)
+	}
+	if got := me.Get(paths[0]).Want(200).Body; string(got) != "x" {
+		t.Errorf("the attachment is %q", got)
+	}
+	if got := me.Get(paths[3] + "/file").Want(200).Body; string(got) != "y" {
+		t.Errorf("the document is %q", got)
+	}
 }
 
 // removed adds Sohn with an application and an event, and deletes him as an admin does: first the hub, then here.
