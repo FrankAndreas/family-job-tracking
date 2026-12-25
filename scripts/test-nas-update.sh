@@ -261,6 +261,8 @@ case "$fault:$called" in
     # A copy cut off without an error: in the first backup, or in the one from the stopped backend
     cut-backup:*" exec "*"backup -"*) (real "$@") | head -c 20000; exit 0 ;;
     cut-second-backup:"docker run "*"--volumes-from"*"backup -"*) (real "$@") | head -c 20000; exit 0 ;;
+    # The backend ends while the first backup is made in its container, which Docker reports by the exit code alone
+    exec-dies:"docker exec "*"backup -"*) head -c 5000 /dev/zero; exit 137 ;;
     # Another app's database, and one with a page overwritten: both whole, as far as their size goes
     foreign-backup:*" exec "*"backup -"*) exec cat "$tmp/foreign.db" ;;
     damaged-backup:*" exec "*"backup -"*)
@@ -420,12 +422,17 @@ set_up() { # <image> <name>: the app folder and its names, nothing started
     publish "$1" "$2"
     name_image "$2"
 }
+until_healthy() { # as at night: the script makes the first backup in the container of a healthy backend only
+    local tries=0
+    until [ "$(container backend '{{.State.Health.Status}}')" = healthy ] || [ $((tries += 1)) -gt 60 ]; do sleep 0.5; done
+}
 start() { # <image> <name>: the app with this backend image under this name, Annika and her files in it
     set_up "$1" "$2"
     compose up -d >/dev/null 2>&1
     people >/dev/null
     { "$tmp/add-person" Annika && "$tmp/add-file" Annika; } || { docker logs --tail 40 "$project-backend" >&2; exit 1; }
     others="$(owned)"
+    until_healthy
 }
 owned() { # what no update may touch: the data folder's other files and Annika's files, with owner, mode and time
     (cd "$app/data" && sha256sum other.txt files/Annika-file files/_posteingang/Annika-mail &&
@@ -628,6 +635,20 @@ go_refuses_the_database() { # someone started Go by hand on a database it won't 
     compose up -d >/dev/null 2>&1
     name_image backend
     update
+    same "exit code" "$code" 0
+    backend_is python
+    same "people" "$(people)" "Annika"
+    untouched
+}
+
+backend_ends_during_the_backup() { # one that keeps crashing is up for moments: the backup isn't made in its container
+    start python backend
+    touch "$app/data/break"
+    publish go-flaky backend-go
+    name_image backend-go
+    compose up -d >/dev/null 2>&1
+    name_image backend
+    update exec-dies
     same "exit code" "$code" 0
     backend_is python
     same "people" "$(people)" "Annika"
@@ -2424,7 +2445,7 @@ all="help_text wanted_images healthcheck python_to_go hot_journal unlinked_peopl
     missing_after_a_healthy_update docker_goes_away started_by_hand same_second_copies nas_folder_in_the_copy
     compose_file_with_a_mistake_after_a_cut busybox_as_root links_in_the_files_folder the_files_folder_is_a_link
     frontend_breaks_after_a_cut old_used_after_a_cut up_fails_after_a_cut used_then_backend_broke
-    used_then_restart_fails odd_file_names"
+    used_then_restart_fails odd_file_names backend_ends_during_the_backup"
 # shellcheck disable=SC2046  # names, split on purpose
 [ $# -gt 0 ] || set -- $(tr -s ' \n' '\n' <<<"$all" | awk -v part="${PART:-1/1}" 'BEGIN { split(part, p, "/") } NR % p[2] == p[1] % p[2]')
 for name in "$@"; do

@@ -257,28 +257,21 @@ previous_name() {
     esac
 }
 
-# Runs "sh -c <arguments>" in the running backend. If it is stopped or keeps
-# restarting (a container between two starts takes no commands), in a one-off
-# container on the same data, of the image from before if an update is being
-# undone: that one works. Without any backend container, in a one-off container
-# of the image the compose file names.
+# Runs "sh -c <arguments>" in the running backend, if Docker calls it healthy. If
+# not, in a one-off container on the same data, of the image from before if an
+# update is being undone. A backend that keeps crashing can look running and end
+# a moment later, in the middle of the command: Docker reports that in many ways,
+# or not at all, and half of the output is out by then. It never gets healthy.
+# Without any backend container, in a one-off container of the image the compose
+# file names.
 backend_sh() {
     if [ -z "$backend_cid" ]; then
         compose run --rm --no-deps -T --entrypoint sh backend -c "$@"
         return
     fi
-    if [ "$(docker inspect -f '{{.State.Status}}' "$backend_cid")" = running ]; then
-        # A backend that keeps crashing can look running and be restarting a moment later: then Docker refuses the
-        # command before it starts (nothing was written yet), and the one-off container below does it instead
-        local refusal status=0
-        refusal=$(mktemp)
-        docker exec "$backend_cid" sh -c "$@" 2>"$refusal" || status=$?
-        if [ "$status" -eq 0 ] || ! grep -qE "^Error response from daemon: .*(is restarting|is not running)" "$refusal"; then
-            cat "$refusal" >&2
-            rm -f "$refusal"
-            return "$status"
-        fi
-        rm -f "$refusal"
+    if [ "$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$backend_cid")" = "running healthy" ]; then
+        docker exec "$backend_cid" sh -c "$@"
+        return
     fi
     # Not "compose run": the compose file may name another image by now, perhaps a broken one
     docker run --rm --network none --volumes-from "$backend_cid" -e "DATABASE_URL=$database_url" \
