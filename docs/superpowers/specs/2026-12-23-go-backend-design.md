@@ -261,6 +261,9 @@ The list grows with the port; each one is checked against the frontend. After ea
 Each gets its own PR after the port. They are fixed in Go only, which runs on the NAS since 2026-12-24; Python keeps them
 until it is deleted. So `scripts/proof.sh` reports every fixed one as a difference: it was the proof of the port.
 
+Fixed: 3 (PR 98); 1, 5, 6 and 11 (PR 99); 2, 7, 8, 9 and 10 (PR 101). Left as it is: 4, because the app can't know the
+home's public address.
+
 1. A **test reminder** counts as the daily one (`last_reminder_sent_at`): suggestions made before it are no longer "new" in
    the next real reminder.
 2. Deleting an application, event, attachment or document removes its **files before the database is saved**; if saving
