@@ -16,7 +16,7 @@ UPDATE settings SET last_reminder_date = ?, last_reminder_attempt_at = ?, last_r
 WHERE id = 1;
 
 -- name: SetTestReminderSent :exec
-UPDATE settings SET last_reminder_attempt_at = ?, last_reminder_sent_at = ?, last_reminder_error = NULL WHERE id = 1;
+UPDATE settings SET last_reminder_attempt_at = ?, last_reminder_error = NULL WHERE id = 1;
 
 -- name: SetReminderFailed :exec
 UPDATE settings SET last_reminder_attempt_at = ?, last_reminder_error = ? WHERE id = 1;

@@ -46,8 +46,8 @@ func unreachable(err error) error {
 
 // Resend sends one mail through Resend. No redirect is followed and no proxy is used. The error's text is what the
 // settings page shows; the key is never in it.
-func (s *Service) Resend(ctx context.Context, from string, to []string, subject, text, html string) error {
-	body, err := json.Marshal(resendMail{from, to, subject, text, html})
+func (s *Service) Resend(ctx context.Context, m Mail) error {
+	body, err := json.Marshal(resendMail{m.From, m.To, m.Subject, m.Text, m.HTML})
 	if err != nil {
 		return err
 	}
@@ -71,6 +71,9 @@ func (s *Service) Resend(ctx context.Context, from string, to []string, subject,
 	key := s.Settings.ResendAPIKey
 	request.Header.Set("Authorization", "Bearer "+key)
 	request.Header.Set("Content-Type", "application/json")
+	if m.Key != "" {
+		request.Header.Set("Idempotency-Key", m.Key)
+	}
 	// Resend sits behind Cloudflare, which rejects requests without a User-Agent
 	request.Header.Set("User-Agent", "family-job-tracking")
 	request.Header.Set("Accept-Encoding", "identity")
@@ -89,7 +92,7 @@ func (s *Service) Resend(ctx context.Context, from string, to []string, subject,
 		}
 		return fmt.Errorf("Resend %d: %s", response.StatusCode, firstCharacters(detail, 300))
 	}
-	// An answer that breaks off counts as not sent, as in Python
+	// An answer that breaks off counts as not sent; the key keeps the next try from sending it twice
 	if err != nil {
 		return unreachable(err)
 	}

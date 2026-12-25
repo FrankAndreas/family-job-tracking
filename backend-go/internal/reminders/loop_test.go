@@ -31,7 +31,7 @@ func TestTheLoopChecksEveryQuarterOfAnHour(t *testing.T) {
 					time.Sleep(time.Minute)
 				}
 				return nil
-			})
+			}, func(context.Context) (time.Duration, error) { return CheckInterval, nil })
 		}()
 		time.Sleep(62 * time.Minute)
 		stop()
@@ -39,6 +39,30 @@ func TestTheLoopChecksEveryQuarterOfAnHour(t *testing.T) {
 		<-ended
 		want := []time.Duration{0, 15 * time.Minute, 30 * time.Minute, 45 * time.Minute, 61 * time.Minute}
 		if !reflect.DeepEqual(checked, want) {
+			t.Errorf("checked at %v", checked)
+		}
+	})
+}
+
+// The next check is when the caller says; without an answer, after 15 minutes.
+func TestTheLoopWaitsUntilTheNextTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var checked []time.Duration
+		ctx, stop := context.WithCancel(t.Context())
+		go loop(ctx, func(context.Context) error {
+			checked = append(checked, time.Since(start))
+			return nil
+		}, func(context.Context) (time.Duration, error) {
+			if len(checked) == 1 {
+				return 4 * time.Minute, nil
+			}
+			return 0, errors.New("no database")
+		})
+		time.Sleep(20 * time.Minute)
+		stop()
+		synctest.Wait()
+		if want := []time.Duration{0, 4 * time.Minute, 19 * time.Minute}; !reflect.DeepEqual(checked, want) {
 			t.Errorf("checked at %v", checked)
 		}
 	})
