@@ -258,14 +258,16 @@ The list grows with the port; each one is checked against the frontend. After ea
 
 ## Python's faults, copied and fixed later
 
-Each gets its own PR after the port:
+Each gets its own PR after the port. They are fixed in Go only, which runs on the NAS since 2026-12-24; Python keeps them
+until it is deleted. So `scripts/proof.sh` reports every fixed one as a difference: it was the proof of the port.
 
 1. A **test reminder** counts as the daily one (`last_reminder_sent_at`): suggestions made before it are no longer "new" in
    the next real reminder.
 2. Deleting an application, event, attachment or document removes its **files before the database is saved**; if saving
    fails, the row points to nothing.
 3. **Attachments deeper inside a mail aren't listed:** a PDF in a formatted mail from Apple Mail or an iPhone, and one in a
-   signed mail (which shows an empty `anhang-1` instead). The `.eml` is kept whole and holds them.
+   signed mail (which shows an empty `anhang-1` instead). The `.eml` is kept whole and holds them. **Fixed:** files are found
+   at any depth, and a mail that is nothing but a file shows it; pictures that belong to the formatted text (logos) stay out.
 4. A **suggested link to the home's own public address** reaches the NAS or router on ports 80 and 443; only the page's
    title comes back, and only to somebody logged in.
 5. If the **reminder went out but its result can't be saved**, it is sent again every 15 minutes.

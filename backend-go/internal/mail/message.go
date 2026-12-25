@@ -588,39 +588,101 @@ func (p *Part) Body(subtype string) *Part {
 	return nil
 }
 
-// Attachments is iter_attachments: the parts of a multipart but those that are the text.
+// branches says whether the part is made of parts, in which files can be.
+func (p *Part) branches() bool {
+	maintype, _ := p.subtype()
+	return maintype == "multipart" && p.list && len(p.children) > 0
+}
+
+// holds says whether q is p or a part in it.
+func (p *Part) holds(q *Part) bool {
+	return q != nil && (p == q || slices.ContainsFunc(p.children, func(c *Part) bool { return c.holds(q) }))
+}
+
+// Attachments are the files of the mail, at any depth. Of a mail whose files are all at its top it is Python's
+// iter_attachments, which looks no deeper: files inside a formatted text (Apple Mail) or a signed mail are here, too.
 func (p *Part) Attachments() []*Part {
+	f := finder{shown: [2]*Part{p.Body("plain"), p.Body("html")}}
 	maintype, sub := p.subtype()
-	if maintype != "multipart" || sub == "alternative" || !p.list || len(p.children) == 0 {
-		return nil
-	}
-	if sub == "related" {
-		if start, i := p.startPart(); i >= 0 {
-			var out []*Part
-			for _, c := range p.children {
-				if id, ok := c.Text("Content-ID"); !ok || id != start {
-					out = append(out, c)
-				}
-			}
-			return out
+	switch {
+	case !p.branches():
+		// The mail is nothing but a file, as from a scanner
+		if maintype != "multipart" && maintype != "message" && (maintype != "text" || p.Attached()) && len(p.payload) > 0 {
+			f.found = []*Part{p}
 		}
-		return p.children[1:]
-	}
-	var out []*Part
-	seen := map[string]bool{}
-	for _, c := range p.children {
-		kind := c.ContentType()
-		switch kind {
-		case "text/plain", "text/html", "multipart/related", "multipart/alternative":
-			_, s := c.subtype()
-			if !c.Attached() && !seen[s] {
-				seen[s] = true
+	case sub == "alternative":
+		f.text(p, new(f.shows(p)))
+	case sub == "related":
+		_, start := p.startPart()
+		for i, c := range p.children {
+			if i != max(start, 0) || c.branches() {
+				f.beside(c)
+			}
+		}
+	default:
+		seen := map[string]bool{}
+		for _, c := range p.children {
+			kind := c.ContentType()
+			if (kind == "text/plain" || kind == "text/html") && !c.Attached() && !seen[kind] {
+				seen[kind] = true
 				continue
 			}
+			f.beside(c)
 		}
-		out = append(out, c)
 	}
-	return out
+	return f.found
+}
+
+// finder collects the files of a mail.
+type finder struct {
+	// shown are the parts the mail's text is taken from
+	shown [2]*Part
+	found []*Part
+}
+
+func (f *finder) shows(p *Part) bool { return p.holds(f.shown[0]) || p.holds(f.shown[1]) }
+
+// beside takes a part that stands for itself: a file, or a multipart with files in it.
+func (f *finder) beside(p *Part) {
+	_, sub := p.subtype()
+	switch {
+	case !p.branches():
+		if p != f.shown[0] && p != f.shown[1] {
+			f.found = append(f.found, p)
+		}
+	case sub == "alternative" || sub == "related":
+		f.text(p, new(f.shows(p)))
+	default:
+		for _, c := range p.children {
+			f.beside(c)
+		}
+	}
+}
+
+// text takes a part of a formatted text, which comes in several forms and with pictures of its own (a logo in the
+// signature): only what is a file of its own counts. done: the text is shown already; else its first form is kept as a
+// file, so that it isn't lost.
+func (f *finder) text(p *Part, done *bool) {
+	maintype, sub := p.subtype()
+	if p.branches() {
+		for _, c := range p.children {
+			if sub == "related" && !c.branches() {
+				kind, _ := c.subtype()
+				if _, ok := c.Text("Content-ID"); ok && kind == "image" {
+					continue
+				}
+			}
+			f.text(c, done)
+		}
+		return
+	}
+	if maintype == "text" && !p.Attached() && (p.Filename() == "" || sub == "calendar") {
+		if *done || sub != "plain" && sub != "html" {
+			return
+		}
+		*done = true
+	}
+	f.found = append(f.found, p)
 }
 
 // strip and lower are str.strip() and str.lower().

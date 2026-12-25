@@ -256,6 +256,25 @@ func readTable[T any](t testing.TB, file, section string) []T {
 	return sections[section]
 }
 
+// deeper are the mails with files where Python doesn't look (a fault of its), and what is listed of them here.
+var deeper = map[string][]string{
+	"apple_mixed_alternative_with_pdf_between": {"Dossier.pdf"},
+	"pdf_is_the_whole_mail":                    {"Scan.pdf"},
+	"webmail_latin1_headers_raw":               {"J\ufffdrg.pdf"},
+	// Without the nested multipart itself, which was an empty file
+	"nested_boundary_ends_at_the_outer_one": {"anhang-1", "aussen.pdf"},
+	"signed_and_multipart_attachment":       {"v.pdf", "smime.p7s"},
+	"two_related_parts_in_mixed":            {"anhang-1.png", "anhang-2.html"},
+}
+
+func names(mail *Mail) []string {
+	out := []string{}
+	for _, a := range mail.Attachments {
+		out = append(out, a.Filename)
+	}
+	return out
+}
+
 func TestMailsAsPython(t *testing.T) {
 	cases := readTable[tableMail](t, "mails.json", "mails")
 	if len(cases) < 80 {
@@ -287,6 +306,10 @@ func TestMailsAsPython(t *testing.T) {
 			}
 			equal(t, "date", date, c.Date)
 			equal(t, "links", listed(mail.HTMLLinks), c.Links)
+			if want, ok := deeper[c.Name]; ok {
+				equal(t, "attachments", names(mail), want)
+				return
+			}
 			if len(mail.Attachments) != len(c.Attachments) {
 				for _, a := range mail.Attachments {
 					t.Logf("got %q %q", a.Filename, a.ContentType)
@@ -310,11 +333,57 @@ func TestMailsAsPython(t *testing.T) {
 				equal(t, "inner to", listed(inner.To), want.Mail.To)
 				equal(t, "inner subject", inner.Subject, want.Mail.Subject)
 				equal(t, "inner body", strings.ReplaceAll(inner.Body, "\r\n", "\n"), want.Mail.Body)
-				names := []string{}
-				for _, a := range inner.Attachments {
-					names = append(names, a.Filename)
+				equal(t, "inner attachments", names(inner), want.Mail.Attachments)
+			}
+		})
+	}
+}
+
+// multipart writes a multipart of parts, each with its header lines and an empty line before its content.
+func multipart(kind, boundary string, parts ...string) string {
+	return "Content-Type: multipart/" + kind + "; boundary=" + boundary + "\n\n--" + boundary + "\n" +
+		strings.Join(parts, "\n--"+boundary+"\n") + "\n--" + boundary + "--\n"
+}
+
+func TestAttachmentsAtAnyDepth(t *testing.T) {
+	const (
+		plain  = "Content-Type: text/plain\n\nGuten Tag"
+		html   = "Content-Type: text/html\n\n<p>Guten Tag</p>"
+		rest   = "Content-Type: text/html\n\n<p>Gruss</p>"
+		pdf    = "Content-Type: application/pdf; name=cv.pdf\nContent-Disposition: inline; filename=cv.pdf\n\n%PDF"
+		photo  = "Content-Type: image/jpeg\nContent-Disposition: inline; filename=IMG_1.jpeg\n\njpeg"
+		logo   = "Content-Type: image/png; name=logo.png\nContent-ID: <logo>\n\npng"
+		key    = "Content-Type: application/pkcs7-signature; name=smime.p7s\n\nkey"
+		invite = "Content-Type: text/calendar; name=invite.ics\n\nBEGIN:VCALENDAR"
+	)
+	for name, c := range map[string]struct {
+		mail string
+		want []string
+	}{
+		"iPhone, a formatted text around a file and a photo": {
+			multipart("alternative", "a", plain, multipart("mixed", "m", html, pdf, rest, photo, rest)), []string{"cv.pdf", "IMG_1.jpeg"}},
+		"a file beside a logo": {
+			multipart("alternative", "a", plain, multipart("related", "r", html, logo, pdf)), []string{"cv.pdf"}},
+		"a logo deeper inside": {
+			multipart("mixed", "m", multipart("alternative", "a", plain, multipart("related", "r", html, logo)), pdf), []string{"cv.pdf"}},
+		"signed": {
+			multipart("signed", "s", multipart("mixed", "m", multipart("alternative", "a", plain, html), pdf), key), []string{"cv.pdf", "smime.p7s"}},
+		"signed, without a file": {
+			multipart("signed", "s", multipart("alternative", "a", plain, html), key), []string{"smime.p7s"}},
+		"a second text isn't lost": {
+			multipart("mixed", "m", multipart("alternative", "a", plain, html), multipart("alternative", "b", plain, html), pdf),
+			[]string{"anhang-1.txt", "cv.pdf"}},
+		"an invitation in one more form": {
+			multipart("alternative", "a", plain, html, invite), []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mail := parse(t, []byte("From: a@example.com\nMIME-Version: 1.0\n"+c.mail), "")
+			equal(t, "attachments", names(mail), c.want)
+			equal(t, "body", mail.Body, "Guten Tag")
+			for _, a := range mail.Attachments {
+				if a.Filename == "cv.pdf" {
+					equal(t, "content", string(a.Content), "%PDF")
 				}
-				equal(t, "inner attachments", names, want.Mail.Attachments)
 			}
 		})
 	}
