@@ -18,7 +18,7 @@ import (
 
 func TestNoDatabaseWhileSending(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
-	w := apitest.New(t, configureResend(func(context.Context, string, []string, string, string, string) error {
+	w := apitest.New(t, configureResend(func(context.Context, reminders.Mail) error {
 		close(entered)
 		<-release
 		return nil
@@ -51,7 +51,7 @@ func TestNoDatabaseWhileSending(t *testing.T) {
 // The test reminder's result is kept when the client is gone.
 func TestATestReminderOutlivesItsClient(t *testing.T) {
 	ctx, hangUp := context.WithCancel(context.Background())
-	w := apitest.New(t, configureResend(func(sending context.Context, _ string, _ []string, _, _, _ string) error {
+	w := apitest.New(t, configureResend(func(sending context.Context, _ reminders.Mail) error {
 		hangUp()
 		time.Sleep(20 * time.Millisecond)
 		return sending.Err()
@@ -67,7 +67,7 @@ func TestATestReminderOutlivesItsClient(t *testing.T) {
 	if answer.Code != 204 {
 		t.Errorf("%d %s", answer.Code, answer.Body)
 	}
-	wantRows(t, w, "settings WHERE last_reminder_sent_at IS NOT NULL AND last_reminder_error IS NULL", 1)
+	wantRows(t, w, "settings WHERE last_reminder_attempt_at IS NOT NULL AND last_reminder_error IS NULL", 1)
 }
 
 func TestNoSecretsInLogs(t *testing.T) {

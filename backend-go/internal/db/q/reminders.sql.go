@@ -127,15 +127,10 @@ func (q *Queries) SetReminderSent(ctx context.Context, arg SetReminderSentParams
 }
 
 const setTestReminderSent = `-- name: SetTestReminderSent :exec
-UPDATE settings SET last_reminder_attempt_at = ?, last_reminder_sent_at = ?, last_reminder_error = NULL WHERE id = 1
+UPDATE settings SET last_reminder_attempt_at = ?, last_reminder_error = NULL WHERE id = 1
 `
 
-type SetTestReminderSentParams struct {
-	LastReminderAttemptAt stored.NullTime
-	LastReminderSentAt    stored.NullTime
-}
-
-func (q *Queries) SetTestReminderSent(ctx context.Context, arg SetTestReminderSentParams) error {
-	_, err := q.db.ExecContext(ctx, setTestReminderSent, arg.LastReminderAttemptAt, arg.LastReminderSentAt)
+func (q *Queries) SetTestReminderSent(ctx context.Context, lastReminderAttemptAt stored.NullTime) error {
+	_, err := q.db.ExecContext(ctx, setTestReminderSent, lastReminderAttemptAt)
 	return err
 }

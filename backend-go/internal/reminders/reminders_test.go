@@ -44,11 +44,7 @@ var (
 	after   = local(2026, 10, 15, 7, 5)
 )
 
-type sent struct {
-	From              string
-	To                []string
-	Subject, Text, HT string
-}
+type sent = reminders.Mail
 
 type outbox struct {
 	mu   sync.Mutex
@@ -56,13 +52,13 @@ type outbox struct {
 	fail bool
 }
 
-func (o *outbox) send(_ context.Context, from string, to []string, subject, text, html string) error {
+func (o *outbox) send(_ context.Context, mail reminders.Mail) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.fail {
 		return errors.New("Resend 422: invalid from")
 	}
-	o.sent = append(o.sent, sent{from, to, subject, text, html})
+	o.sent = append(o.sent, mail)
 	return nil
 }
 
@@ -310,10 +306,70 @@ func TestSendTestRequiresEmail(t *testing.T) {
 	if !strings.HasPrefix(first.Subject, "[Test] ") || !reflect.DeepEqual(first.To, []string{address}) {
 		t.Errorf("sent %+v", first)
 	}
-	// Python's fault 1: the test counts as the last reminder, though not as today's
+	// Each test goes out, so it has no key; and it counts as a try, not as a reminder
 	row := w.settings()
-	if !row.LastReminderSentAt.V.Time.Equal(after) || row.LastReminderDate.Valid {
-		t.Errorf("stored %+v", row)
+	if first.Key != "" || !row.LastReminderAttemptAt.V.Time.Equal(after) || row.LastReminderSentAt.Valid || row.LastReminderDate.Valid {
+		t.Errorf("key %q, stored %+v", first.Key, row)
+	}
+}
+
+// What is new since the last daily reminder stays new after a test.
+func TestATestLeavesSuggestionsNew(t *testing.T) {
+	w := newWorld(t)
+	w.user("Papa", "papa@example.ch", true)
+	w.suggestion("https://example.com/1", morning, "", "open", "Migros")
+	address := "papa@example.ch"
+	if err := w.service.SendTest(t.Context(), &auth.User{Email: &address}); err != nil {
+		t.Fatal(err)
+	}
+	w.run(after, "sent")
+	if got := w.out.sent[1].Text; !strings.Contains(got, "Migros") {
+		t.Errorf("the daily reminder says %q", got)
+	}
+}
+
+// A reminder that went out but couldn't be stored isn't sent again; its result is stored as soon as that works.
+func TestAnUnsavedReminderIsNotSentAgain(t *testing.T) {
+	w := newWorld(t)
+	w.user("Papa", "papa@example.ch", true)
+	w.application("Migros", 15, "sent", false)
+	w.Exec(`CREATE TRIGGER full BEFORE UPDATE ON settings BEGIN SELECT RAISE(FAIL, 'disk full'); END`)
+	for i := range 3 {
+		w.Clock.Set(after.Add(time.Duration(i) * reminders.CheckInterval))
+		if _, err := w.service.RunOnce(t.Context()); err == nil {
+			t.Fatal("no error")
+		}
+	}
+	w.Exec("DROP TRIGGER full")
+	w.run(after.Add(time.Hour), "not_due")
+	row := w.settings()
+	if w.out.count() != 1 || row.LastReminderDate.String != "2026-10-15" || !row.LastReminderSentAt.V.Time.Equal(after) {
+		t.Errorf("sent %d times, stored %+v", w.out.count(), row)
+	}
+	w.run(after.AddDate(0, 0, 1), "sent")
+}
+
+// The same reminder of the same day has the same key, also after a restart: Resend sends it once.
+func TestADailyReminderHasItsKey(t *testing.T) {
+	w := newWorld(t)
+	w.user("Papa", "papa@example.ch", true)
+	w.application("Migros", 15, "sent", false)
+	again := func(at time.Time) string {
+		w.Exec("UPDATE settings SET last_reminder_date = NULL")
+		w.service = w.another()
+		w.run(at, "sent")
+		return w.out.sent[w.out.count()-1].Key
+	}
+	first := again(after)
+	if first == "" || len(first) > 256 || again(after.Add(time.Hour)) != first {
+		t.Errorf("keys of one day: %q", w.out.sent)
+	}
+	if again(after.AddDate(0, 0, 1)) == first {
+		t.Error("the next day has the same key")
+	}
+	w.application("Coop", 20, "sent", false)
+	if again(after) == first {
+		t.Error("another text has the same key")
 	}
 }
 
@@ -338,7 +394,8 @@ func TestResendSendPostsJson(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id": "1"}`))}, nil
 	})}
 	service.Settings.ResendAPIKey = "re_test"
-	err := service.Resend(t.Context(), "a@example.ch", []string{"b@example.ch"}, "Betreff", "Text", "<p>Text</p>")
+	err := service.Resend(t.Context(), reminders.Mail{From: "a@example.ch", To: []string{"b@example.ch"},
+		Subject: "Betreff", Text: "Text", HTML: "<p>Text</p>", Key: "daily-reminder/1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +403,7 @@ func TestResendSendPostsJson(t *testing.T) {
 		t.Errorf("%s %s", got.method, got.url)
 	}
 	for name, want := range map[string]string{"Authorization": "Bearer re_test", "Content-Type": "application/json",
-		"User-Agent": "family-job-tracking", "Accept-Encoding": "identity"} {
+		"Idempotency-Key": "daily-reminder/1", "User-Agent": "family-job-tracking", "Accept-Encoding": "identity"} {
 		if got.headers.Get(name) != want {
 			t.Errorf("%s: %q", name, got.headers.Get(name))
 		}
@@ -394,7 +451,7 @@ func TestResendRefusals(t *testing.T) {
 	send := func(url string) string {
 		service := &reminders.Service{URL: url, Timeout: 200 * time.Millisecond}
 		service.Settings.ResendAPIKey = "re_very_secret"
-		if err := service.Resend(t.Context(), "a@example.ch", []string{"b@example.ch"}, "s", "t", "h"); err != nil {
+		if err := service.Resend(t.Context(), reminders.Mail{From: "a@example.ch", To: []string{"b@example.ch"}, Subject: "s", Text: "t", HTML: "h"}); err != nil {
 			return err.Error()
 		}
 		return ""
@@ -426,7 +483,7 @@ func TestResendRefusals(t *testing.T) {
 func TestAKeyThatCannotBeSentIsNotNamed(t *testing.T) {
 	service := &reminders.Service{URL: "http://127.0.0.1:1/emails"}
 	service.Settings.ResendAPIKey = "re_very\nsecret"
-	err := service.Resend(t.Context(), "a@example.ch", nil, "s", "t", "h")
+	err := service.Resend(t.Context(), reminders.Mail{From: "a@example.ch", Subject: "s", Text: "t", HTML: "h"})
 	if err == nil || strings.Contains(err.Error(), "secret") {
 		t.Errorf("%v", err)
 	}
@@ -696,7 +753,7 @@ type hold struct {
 
 func newHold() hold { return hold{make(chan struct{}, 10), make(chan struct{})} }
 
-func (h hold) send(ctx context.Context, _ string, _ []string, _, _, _ string) error {
+func (h hold) send(ctx context.Context, _ reminders.Mail) error {
 	h.entered <- struct{}{}
 	select {
 	case <-h.release:
@@ -848,11 +905,33 @@ func TestStoppingCancelsAMailThatTakesTooLong(t *testing.T) {
 // What is stored of an error is 500 characters, not bytes.
 func TestAStoredErrorIsCutByCharacters(t *testing.T) {
 	w, _ := due(t)
-	w.service.Send = func(context.Context, string, []string, string, string, string) error {
+	w.service.Send = func(context.Context, reminders.Mail) error {
 		return errors.New(strings.Repeat("ü", 600))
 	}
 	w.run(after, "error")
 	if got := w.settings().LastReminderError.String; got != strings.Repeat("ü", 500) {
 		t.Errorf("%d bytes", len(got))
+	}
+}
+
+// A time shortly before midnight is met: the check before it waits only until then.
+func TestAReminderShortlyBeforeMidnight(t *testing.T) {
+	w := newWorld(t)
+	w.user("Papa", "papa@example.ch", true)
+	w.application("Migros", 15, "sent", false)
+	w.Exec("UPDATE settings SET reminder_time = '23:55'")
+	w.run(local(2026, 10, 15, 23, 52), "not_due")
+	wait, err := w.service.UntilNext(t.Context())
+	if err != nil || wait <= 3*time.Minute || wait > 4*time.Minute {
+		t.Fatalf("waits %v, %v", wait, err)
+	}
+	w.run(w.Clock.Now().Add(wait), "sent")
+	if wait, err = w.service.UntilNext(t.Context()); err != nil || wait != reminders.CheckInterval {
+		t.Errorf("then waits %v, %v", wait, err)
+	}
+	w.out.fail = true
+	w.run(local(2026, 10, 16, 23, 56), "error")
+	if wait, err = w.service.UntilNext(t.Context()); err != nil || wait != reminders.CheckInterval {
+		t.Errorf("after a failure waits %v, %v", wait, err)
 	}
 }

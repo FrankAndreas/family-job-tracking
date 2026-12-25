@@ -114,7 +114,7 @@ func TestInboundIntegrationStates(t *testing.T) {
 }
 
 func TestReminderIntegrationStates(t *testing.T) {
-	failing := func(context.Context, string, []string, string, string, string) error {
+	failing := func(context.Context, reminders.Mail) error {
 		return errors.New("Resend 401: bad key")
 	}
 	w := apitest.New(t, configureResend(failing))
@@ -142,8 +142,8 @@ func TestTestReminder(t *testing.T) {
 	me := w.Client(w.Login(admin))
 	wantRefusal(t, me.Post("/api/integrations/reminders/test", nil), 400,
 		"Erinnerungen sind nicht konfiguriert (RESEND_API_KEY und MAIL_FROM fehlen)")
-	w.Restart(configureResend(func(_ context.Context, _ string, to []string, _, _, _ string) error {
-		sent = append(sent, to)
+	w.Restart(configureResend(func(_ context.Context, mail reminders.Mail) error {
+		sent = append(sent, mail.To)
 		return nil
 	}))
 	wantRefusal(t, me.Post("/api/integrations/reminders/test", nil), 400, "Bitte zuerst eine E-Mail-Adresse speichern")
