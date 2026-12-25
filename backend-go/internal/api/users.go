@@ -8,7 +8,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -192,7 +191,7 @@ func (s *server) userRoutes() {
 				}
 				// As in Python, where the NOT NULL column refuses it: a 500, and nothing of the change is stored
 				if in.Body.WantsReminders.Set && in.Body.WantsReminders.Value == nil {
-					return fmt.Errorf("users: wants_reminders can't be null")
+					return apierr.New(http.StatusUnprocessableEntity, "wants_reminders darf nicht leer sein")
 				}
 				out.Body, err = saveContact(ctx, tx, row, in.Body.Email, in.Body.WantsReminders)
 				return err

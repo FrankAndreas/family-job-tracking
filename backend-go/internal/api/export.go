@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/apierr"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/export"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/files"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/inbound"
@@ -26,11 +27,22 @@ func (s *server) exportRoutes() {
 	op.Responses = fileResponses()
 	huma.Register(s.api, op, func(ctx context.Context, _ *struct{}) (*huma.StreamResponse, error) {
 		defer giveMemoryBack()
+		// Held until the answer is sent, as the file is there until then
+		select {
+		case s.exporting <- struct{}{}:
+		default:
+			return nil, apierr.New(http.StatusTooManyRequests, "Es läuft schon ein Export. Bitte warte, bis er fertig ist.")
+		}
+		streaming := false
+		defer func() {
+			if !streaming {
+				<-s.exporting
+			}
+		}()
 		file, err := export.TempFile()
 		if err != nil {
 			return nil, err
 		}
-		streaming := false
 		defer func() {
 			if !streaming {
 				_ = file.Close()
@@ -48,6 +60,7 @@ func (s *server) exportRoutes() {
 		name := "bewerbungen-export-" + localtime.Day(s.now(), s.Settings.Zone).Format("2006-01-02") + ".zip"
 		streaming = true
 		return &huma.StreamResponse{Body: func(ctx huma.Context) {
+			defer func() { <-s.exporting }()
 			defer file.Close()
 			_, w := humago.Unwrap(ctx)
 			h := w.Header()

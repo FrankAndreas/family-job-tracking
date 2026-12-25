@@ -282,6 +282,21 @@ func readWhole(path string) error {
 	return err
 }
 
+// isProgressive looks into the photo's header. What can't be read there is for the reader of pictures to judge.
+func isProgressive(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	head, err := io.ReadAll(io.LimitReader(file, headerSize))
+	if err != nil {
+		return false
+	}
+	h, err := readJPEG(head)
+	return err == nil && h.progressive
+}
+
 // photoPage puts the photo's page into the file part, converting the photo once while it is unchanged. The part is a
 // link of its own, so the page stays when the cache lets it go.
 func (b *Builder) photoPage(ctx context.Context, key photoKey, part string) error {
@@ -300,6 +315,9 @@ func (b *Builder) photoPage(ctx context.Context, key photoKey, part string) erro
 	}
 	if most == 0 {
 		most = maxPixels
+	}
+	if isProgressive(key.path) {
+		most = min(most, maxProgressive)
 	}
 	jpeg, err := fit(ctx, key.path, pictures.FitOptions{
 		Formats:   []pictures.Format{pictures.JPEG, pictures.PNG, pictures.WebP, pictures.GIF, pictures.HEIC},

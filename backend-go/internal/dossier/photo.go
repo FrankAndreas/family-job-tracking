@@ -15,11 +15,16 @@ const (
 	jpegQuality           = 80
 	// maxPixels is where Pillow refuses a picture
 	maxPixels = 178_956_970
+	// maxProgressive is the limit of a progressive JPEG, which is taken apart as a whole: measured 210 MB for 50
+	// megapixels and 600 MB for maxPixels. Any other is read at the size needed, in 65 MB. Phones make those
+	maxProgressive = 60_000_000
+	// headerSize is how much of a photo is looked at for its header; a thumbnail and colour profiles come before it
+	headerSize = 1 << 20
 )
 
 type jpegHeader struct {
 	width, height, components int
-	adobe                     bool
+	adobe, progressive        bool
 }
 
 // readJPEG is what the header of a JPEG says of its picture.
@@ -54,6 +59,7 @@ func readJPEG(data []byte) (jpegHeader, error) {
 			found.height = int(binary.BigEndian.Uint16(segment[1:]))
 			found.width = int(binary.BigEndian.Uint16(segment[3:]))
 			found.components = int(segment[5])
+			found.progressive = marker&3 == 2
 			if found.width < 1 || found.height < 1 {
 				return found, bad
 			}

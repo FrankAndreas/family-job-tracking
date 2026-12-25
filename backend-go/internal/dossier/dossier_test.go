@@ -237,6 +237,39 @@ func TestPhotoPage(t *testing.T) {
 	}
 }
 
+// A progressive JPEG takes far more memory than any other photo, so it may have fewer pixels.
+func TestAProgressivePhotoHasATighterLimit(t *testing.T) {
+	if err := pictures.Start(); err != nil {
+		t.Fatal(err)
+	}
+	picture, err := vips.NewImageFromBuffer(apitest.PNG(t, apitest.Picture(400, 300, color.RGBA{R: 255, A: 255})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer picture.Close()
+	for progressive, want := range map[bool]int64{false: 178_956_970, true: 60_000_000} {
+		params := vips.NewJpegExportParams()
+		params.Interlace = progressive
+		data, _, err := picture.ExportJpeg(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := newWorld(t)
+		w.add("photo.jpg", data)
+		var most int64
+		w.builder.Fit = func(_ context.Context, _ string, o pictures.FitOptions) ([]byte, error) {
+			most = o.MaxPixels
+			return nil, pictures.ErrUnreadable
+		}
+		if skipped := w.build().Skipped; len(skipped) != 1 {
+			t.Errorf("skipped %v", skipped)
+		}
+		if most != want {
+			t.Errorf("progressive %v: at most %d pixels, want %d", progressive, most, want)
+		}
+	}
+}
+
 // PDFs in the shapes real ones come in.
 func TestRealShapesSurviveTheMerge(t *testing.T) {
 	w := newWorld(t)

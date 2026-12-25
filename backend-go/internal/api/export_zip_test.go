@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/api"
+	"github.com/frankandreas/family-job-tracking/backend-go/internal/apitest"
 	"github.com/frankandreas/family-job-tracking/backend-go/internal/files"
 )
 
@@ -92,4 +93,28 @@ func TestLeftExportsAreRemoved(t *testing.T) {
 			t.Error(err)
 		}
 	}
+}
+
+// A second export while one is on its way is refused, and possible afterwards.
+func TestOneExportAtATime(t *testing.T) {
+	w, me := signedIn(t)
+	app := w.CreateApplication(w.Login(admin), "Migros", nil)
+	w.AddEvent(w.Login(admin), app["id"], apitest.Event{Files: []apitest.File{pdfFile("cv.pdf", "x")}})
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	was := files.Writer
+	t.Cleanup(func() { files.Writer = was })
+	files.Writer = func(file *os.File) io.Writer {
+		entered <- struct{}{}
+		<-release
+		return was(file)
+	}
+	first := make(chan int, 1)
+	go func() { first <- me.Get("/api/export").Status }()
+	<-entered
+	wantRefusal(t, me.Get("/api/export"), 429, "Es läuft schon ein Export. Bitte warte, bis er fertig ist.")
+	close(release)
+	if code := <-first; code != 200 {
+		t.Errorf("the first: %d", code)
+	}
+	me.Get("/api/export").Want(200)
 }

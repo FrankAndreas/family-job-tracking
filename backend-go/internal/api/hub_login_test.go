@@ -717,8 +717,8 @@ func TestNullAndRefusedValues(t *testing.T) {
 	wantRefusal(t, client.Patch("/api/users/99", map[string]any{}), 404, "Benutzer nicht gefunden")
 	wantRefusal(t, client.Delete("/api/users/99"), 404, "Benutzer nicht gefunden")
 
-	// One's own: null reminders can't be stored, and nothing of the change is (500, as in Python)
-	client.Patch("/api/me", map[string]any{"wants_reminders": nil, "email": "papa@example.ch"}).Want(500)
+	// One's own: null reminders are refused, and nothing of the change is stored
+	client.Patch("/api/me", map[string]any{"wants_reminders": nil, "email": "papa@example.ch"}).Want(422)
 	if mine := client.Get("/api/me").Want(200).JSON(); mine["email"] != nil || mine["wants_reminders"] != false {
 		t.Errorf("%v", mine)
 	}

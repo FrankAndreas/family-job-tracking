@@ -4,8 +4,21 @@ package export
 
 import (
 	"math"
+	"regexp"
 	"strings"
 )
+
+// number is a phone number, an amount or the like: spreadsheet programs may start one with a sign.
+var number = regexp.MustCompile(`^[+-][0-9 ().,/'-]*$`)
+
+// harmless keeps a text that comes from outside, such as a mail's subject, from being run as a formula when the file is
+// opened: a "'" before it makes it text.
+func harmless(field string) string {
+	if field == "" || !strings.ContainsRune("=+-@\t\r", rune(field[0])) || number.MatchString(field) {
+		return field
+	}
+	return "'" + field
+}
 
 func writeRow(out *strings.Builder, row []string) {
 	// A row of one empty field would read as an empty line
@@ -17,6 +30,7 @@ func writeRow(out *strings.Builder, row []string) {
 		if i > 0 {
 			out.WriteByte(';')
 		}
+		field = harmless(field)
 		if !strings.ContainsAny(field, ";\"\r\n") {
 			out.WriteString(field)
 			continue

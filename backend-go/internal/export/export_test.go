@@ -170,6 +170,19 @@ func TestNoColumnIsForgotten(t *testing.T) {
 	}
 }
 
+// What a mail brings in isn't run as a formula by a spreadsheet program; numbers with a sign stay as they are.
+func TestNoFormulas(t *testing.T) {
+	for in, want := range map[string]string{
+		"=1+1": "'=1+1", `=HYPERLINK("http://x")`: `"'=HYPERLINK(""http://x"")"`, "@SUM(A1)": "'@SUM(A1)", "+SUM(A1)": "'+SUM(A1)",
+		"-1+cmd|x": "'-1+cmd|x", "\t=1": "'\t=1", "- angerufen": "'- angerufen",
+		"+41 (0)79 123 45 67": "+41 (0)79 123 45 67", "-5": "-5", "a=1": "a=1", "": "",
+	} {
+		if got := export.CSV([]string{"h"}, [][]string{{"x", in}}); got != "\ufeffh\r\nx;"+want+"\r\n" {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}
+
 func TestCellsAreTheCSVModules(t *testing.T) {
 	var table struct {
 		Rows []struct {
@@ -194,6 +207,10 @@ func TestCellsAreTheCSVModules(t *testing.T) {
 			case float64:
 				row = append(row, strconv.FormatFloat(math.Trunc(v), 'f', -1, 64))
 			}
+		}
+		// A formula is made harmless here, which Python doesn't do (TestNoFormulas)
+		if slices.ContainsFunc(row, func(s string) bool { return s != "" && strings.ContainsAny(s[:1], "=\t\r") }) {
+			continue
 		}
 		if got := export.CSV([]string{"h;1", "h2"}, [][]string{row}); got != c.CSV {
 			t.Errorf("%q: %q, want %q", c.Row, got, c.CSV)

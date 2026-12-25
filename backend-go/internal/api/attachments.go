@@ -35,13 +35,22 @@ func storedAttachment(ctx context.Context, tx *q.Queries, id int64) (q.Attachmen
 	return orNotFound(row, err, "Datei nicht gefunden")
 }
 
-func (s *server) deleteFiles(attachments []q.Attachment) error {
+func pathsOf(attachments []q.Attachment) []string {
+	var paths []string
 	for _, attachment := range attachments {
-		if err := s.files().Delete(attachment.Path); err != nil {
-			return err
+		paths = append(paths, attachment.Path)
+	}
+	return paths
+}
+
+// deleteFiles removes the files of rows that are gone. Only once that is saved: a row without its file would be a loss,
+// while a file that can't be removed is just left over.
+func (s *server) deleteFiles(paths []string) {
+	for _, path := range paths {
+		if err := s.files().Delete(path); err != nil {
+			slog.Error("A deleted entry's file is left", "error", inbound.Private(err))
 		}
 	}
-	return nil
 }
 
 func (s *server) attachmentRoutes() {
@@ -85,17 +94,17 @@ func (s *server) attachmentRoutes() {
 			// An e-mail's file may be on the move
 			held := s.mail.Hold()
 			defer held.Release()
-			return nil, s.inTx(ctx, func(ctx context.Context, tx *q.Queries) error {
-				row, err := storedAttachment(ctx, tx, in.AttachmentID)
-				if err != nil {
+			var row q.Attachment
+			err := s.inTx(ctx, func(ctx context.Context, tx *q.Queries) (err error) {
+				if row, err = storedAttachment(ctx, tx, in.AttachmentID); err != nil {
 					return err
-				}
-				// The file before the row, as Python does (spec "Python's faults")
-				if err := s.files().Delete(row.Path); err != nil {
-					return inbound.Private(err)
 				}
 				return tx.DeleteAttachment(ctx, row.ID)
 			})
+			if err == nil {
+				s.deleteFiles([]string{row.Path})
+			}
+			return nil, err
 		})
 }
 

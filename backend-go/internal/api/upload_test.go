@@ -194,7 +194,18 @@ func TestBrokenForms(t *testing.T) {
 	wantRefusal(t, post("application/x-www-form-urlencoded", long), 400, "Field exceeded maximum size of 1024KB.")
 	big := "--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\n" + strings.Repeat("x", 1024*1024+1) + "\r\n--b--\r\n"
 	wantRefusal(t, post("multipart/form-data; boundary=b", big), 400, "Part exceeded maximum size of 1024KB.")
-	// Of a form without its end, the parts that are whole count
+	// A form without its end is none, wherever it ends: what is missing of it may be a file
+	whole := "--b\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\nsent\r\n" +
+		"--b\r\nContent-Disposition: form-data; name=\"occurred_at\"\r\n\r\n2026-10-01T10:00:00\r\n" +
+		"--b\r\nContent-Disposition: form-data; name=\"files\"; filename=\"cv.pdf\"\r\n\r\nabcdef\r\n--b--"
+	for _, end := range []string{"cv.pdf", "\r\n\r\nabc", "abcdef", "abcdef\r\n--b", "2026", "\r\n--b"} {
+		cut := whole[:strings.Index(whole, end)+len(end)]
+		wantRefusal(t, post("multipart/form-data; boundary=b", cut), 400, "Invalid multipart data.")
+	}
+	wantRows(t, w, "events", 0)
+	if n := len(list(post("multipart/form-data; boundary=b", whole).Want(201).JSON()["attachments"])); n != 1 {
+		t.Errorf("%d files", n)
+	}
 	event := post("application/x-www-form-urlencoded", "type=sent&&occurred_at=2026-10-01T10%3A00&note=%C3%BC+%zz").
 		Want(201).JSON()
 	if event["note"] != "ü %zz" {
@@ -203,7 +214,7 @@ func TestBrokenForms(t *testing.T) {
 	if found := storedFiles(t, tmp); len(found) != 0 {
 		t.Errorf("temporary files left %v", found)
 	}
-	wantRows(t, w, "events", 1)
+	wantRows(t, w, "events", 2)
 }
 
 func TestDownloadNames(t *testing.T) {
@@ -239,12 +250,13 @@ func TestAttachmentPathOutsideTheFolder(t *testing.T) {
 	path := "/api/attachments/" + apitest.ID(list(event["attachments"])[0])
 	w.Exec("UPDATE attachments SET path = '../test.db'")
 	me.Get(path).Want(500)
-	me.Delete(path).Want(500)
-	wantRows(t, w, "attachments", 1)
+	// The entry can be deleted, what lies outside stays
+	me.Delete(path).Want(204)
 	if _, err := os.Stat(filepath.Join(filepath.Dir(w.FilesDir), "test.db")); err != nil {
 		t.Error(err)
 	}
 	// A folder is no file
+	event = me.PostForm(events, sent, pdfFile("cv.pdf", "x")).Want(201).JSON()
 	w.Exec("UPDATE attachments SET path = 'migros'")
-	me.Get(path).Want(500)
+	me.Get("/api/attachments/" + apitest.ID(list(event["attachments"])[0])).Want(500)
 }

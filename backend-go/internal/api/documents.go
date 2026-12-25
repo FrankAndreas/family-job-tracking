@@ -565,17 +565,17 @@ func (s *server) documentRoutes() {
 
 	huma.Register(s.api, s.route("delete_document", http.MethodDelete, one, "documents"),
 		func(ctx context.Context, in *DocumentPath) (*struct{}, error) {
-			return nil, s.inTx(ctx, func(ctx context.Context, tx *q.Queries) error {
-				row, err := storedDocument(ctx, tx, in.DocumentID)
-				if err != nil {
+			var row q.Document
+			err := s.inTx(ctx, func(ctx context.Context, tx *q.Queries) (err error) {
+				if row, err = storedDocument(ctx, tx, in.DocumentID); err != nil {
 					return err
-				}
-				// The file before the row, as Python does (spec "Python's faults")
-				if err := s.files().Delete(row.Path); err != nil {
-					return inbound.Private(err)
 				}
 				return tx.DeleteDocument(ctx, row.ID)
 			})
+			if err == nil {
+				s.deleteFiles([]string{row.Path})
+			}
+			return nil, err
 		})
 
 	get := s.route("download_document", http.MethodGet, one+"/file", "documents")
