@@ -6,15 +6,15 @@
 # folder must exist and belong to that user before the first start; it holds the
 # database and all attachments.
 #
-# The backend exists twice: the image ".../backend" (Python) and ".../backend-go" (Go), on the same data. To try the
-# Go one, change that one line (README_DOCKER.md, "Trying the Go backend").
+# The backend exists twice: the image ".../backend-go" (Go) and the former ".../backend" (Python), on the same data
+# (README_DOCKER.md, "Trying the Go backend" and "The way back").
 #
 # To try your local changes instead: docker compose up -d --build
 
 services:
   backend:
-    image: ghcr.io/frankandreas/family-job-tracking/backend:latest
-    build: ./backend
+    image: ghcr.io/frankandreas/family-job-tracking/backend-go:latest
+    build: ./backend-go
     container_name: ${CONTAINER_PREFIX:-jobs}-backend
     user: "${PUID:-999}:${PGID:-999}"
     volumes:
@@ -22,7 +22,7 @@ services:
     environment:
       - DATABASE_URL=sqlite:///./data/jobs.db
       - DATA_DIR=/app/data
-      # For the Go backend (image backend-go), where Go collects garbage early enough to stay small; Python ignores it
+      # For the Go backend, where Go collects garbage early enough to stay small; Python ignores it
       - GOMEMLIMIT=64MiB
       - TZ=${TZ:-Europe/Zurich}
       # The login is the family hub's (FrankAndreas/family-hub): how this

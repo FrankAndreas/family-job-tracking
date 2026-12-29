@@ -1,9 +1,9 @@
 #!/bin/bash
 # Deploy Family Job Tracking to the NAS from this machine, over SSH.
 #
-# Updates nas-update.sh on the NAS (showing a diff and asking first), then runs
-# it there to install the latest images right away instead of waiting for the
-# nightly task, and shows the result.
+# Updates nas-update.sh and the compose file on the NAS (showing a diff and asking
+# first), then runs nas-update.sh there to install the latest images right away
+# instead of waiting for the nightly task, and shows the result.
 #
 # Usage:   scripts/deploy-nas.sh [--yes] [--force]
 # Config:  .deploy.env in the repository root (gitignored, see .deploy.env.example),
@@ -12,12 +12,14 @@
 #          NAS_DIR       app folder on the NAS (default: /volume1/docker/family-jobs)
 #          NAS_PASS_CMD  optional command printing the NAS password (first line used),
 #                        e.g. "pass show nas"; it is piped straight to ssh and sudo
-# Options: --yes     don't ask for confirmation
+# Options: --yes     don't ask for confirmation; a compose file that differs is
+#                    left alone then, as it may hold settings of its own
 #          --force   restart the app even if no new image was published
-#                    (e.g. after editing the compose file on the NAS)
+#                    (e.g. after editing .env on the NAS)
 #
-# The compose file and .env belong to the deployment and are never copied;
-# edit them on the NAS.
+# The compose file is the repository's docker-compose.yml without its "build:"
+# parts (there is no source code on the NAS). What is special about an
+# installation belongs in the .env on the NAS, which is never copied or shown.
 
 set -euo pipefail
 
@@ -27,7 +29,7 @@ for arg in "$@"; do
     case "$arg" in
         --yes|-y) ASSUME_YES=1 ;;
         --force) FORCE="--force" ;;
-        -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
         *) echo "Unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -109,13 +111,75 @@ upload_if_changed() {
         return 1
     fi
     confirm "Upload the changes to $name above?" || { echo "Aborted." >&2; exit 1; }
-    remote_tmp="/tmp/deploy-nas.$$.$name"
+    # A fresh private file (mktemp), not a guessable /tmp name another NAS account could prepare
+    remote_tmp=$(nas "mktemp /tmp/deploy-nas.XXXXXXXX")
     nas "cat > '$remote_tmp'" < "$local_file"
     nas_sudo "install -m $mode '$remote_tmp' '$NAS_DIR/$name'" && nas "rm -f '$remote_tmp'"
     echo "$name: uploaded"
 }
 
+# Bring the compose file on the NAS up to date with the repository's. The old one is kept as <name>.before-<time>.
+# Sets compose_name, and compose_backup if the file was replaced. $unapplied marks a new file until an update used it
+unapplied=.compose-file-not-applied
+compose_backup=""
+update_compose_file() {
+    local new=$WORK_DIR/compose.new old=$WORK_DIR/compose.old remote_tmp stamp
+    # The one nas-update.sh takes
+    compose_name=$(nas "cd '$NAS_DIR' && for f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+        if [ -f \$f ]; then echo \$f; break; fi; done")
+    if [ -z "$compose_name" ]; then
+        echo "No compose file in $NAS_DIR: install the app first (see the deployment guide)" >&2
+        exit 1
+    fi
+    if ! nas "cat '$NAS_DIR/$compose_name'" > "$old"; then
+        echo "Note: $compose_name can't be read as this user, so it isn't compared and stays as it is." >&2
+        return 0
+    fi
+    awk '/^    build:/ { skip = 1; next } skip && /^      / { next } { skip = 0; print }' docker-compose.yml > "$new"
+    if diff -u --label "NAS: $compose_name" --label "local: docker-compose.yml" "$old" "$new"; then
+        echo "$compose_name: unchanged"
+        return 0
+    fi
+    if [ "$ASSUME_YES" -eq 1 ]; then
+        echo "Note: $compose_name differs (above) and stays as it is; run without --yes to replace it."
+        return 0
+    fi
+    echo
+    echo "Lines with - are on the NAS only and would be gone. If one holds a setting of yours (a port, a folder, a"
+    echo "name), answer N, put it in the .env on the NAS, and run this again."
+    if ! confirm "Replace $compose_name on the NAS?"; then
+        echo "$compose_name: stays as it is"
+        return 0
+    fi
+    stamp=$(date +%Y%m%d-%H%M%S)
+    remote_tmp=$(nas "mktemp /tmp/deploy-nas.XXXXXXXX")
+    nas "cat > '$remote_tmp'" < "$new"
+    # Checked with the NAS's own Docker and .env before it takes the old one's place
+    if ! nas_sudo "sh -c 'set -e; cd \"$NAS_DIR\"; PATH=\$PATH:/usr/local/bin
+        if docker compose version >/dev/null 2>&1; then c=\"docker compose\"; else c=docker-compose; fi
+        \$c --project-directory . -f \"$remote_tmp\" config -q
+        cp -p $compose_name $compose_name.before-$stamp
+        touch $unapplied
+        install -m 644 \"$remote_tmp\" $compose_name'"; then
+        nas "rm -f '$remote_tmp'"
+        echo "$compose_name was not replaced (see the error above); nothing was updated." >&2
+        exit 1
+    fi
+    nas "rm -f '$remote_tmp'"
+    compose_backup=$compose_name.before-$stamp
+    echo "$compose_name: replaced (the old one: $compose_backup)"
+}
+
 upload_if_changed scripts/nas-update.sh nas-update.sh 755 || true
+update_compose_file
+# A new compose file counts only once the containers are made anew, also if an earlier run didn't get that far
+if nas "test -e '$NAS_DIR/$unapplied'"; then FORCE="--force"; fi
 
 echo "Running the update on the NAS ..."
-nas_sudo "'$NAS_DIR/nas-update.sh' $FORCE '$NAS_DIR'"
+if ! nas_sudo "sh -c '\"$NAS_DIR/nas-update.sh\" $FORCE \"$NAS_DIR\" && rm -f \"$NAS_DIR/$unapplied\"'"; then
+    if [ -n "$compose_backup" ]; then
+        echo "The update failed with the new $compose_name. If that is the reason, go back to the old one on the NAS:" >&2
+        echo "  cd $NAS_DIR && sudo cp -p $compose_backup $compose_name && sudo ./nas-update.sh --force" >&2
+    fi
+    exit 1
+fi

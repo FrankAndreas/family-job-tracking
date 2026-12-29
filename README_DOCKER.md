@@ -2,7 +2,7 @@
 
 The app runs as two containers from images on GitHub Container Registry (GHCR):
 
-- **backend** (`ghcr.io/frankandreas/family-job-tracking/backend`): the API; the database and all
+- **backend** (`ghcr.io/frankandreas/family-job-tracking/backend-go`): the API; the database and all
   attachments live in `./data`
 - **frontend** (`ghcr.io/frankandreas/family-job-tracking/frontend`): nginx serving the app on port
   8080 inside the container, forwarding `/api` to the backend
@@ -299,6 +299,14 @@ cp .deploy.env.example .deploy.env   # once; then set NAS_HOST and NAS_DIR
 scripts/deploy-nas.sh
 ```
 
+It shows how the NAS's `nas-update.sh` and `compose.yaml` differ from this repository's files, replaces each only after
+you confirm, and runs the update. The old compose file stays beside the new one as `compose.yaml.before-<time>`.
+
+**Keep what is special about your installation in the NAS's `.env`** (ports, folders, keys): the script never copies or
+shows that file. A change made by hand in `compose.yaml` shows up in the differences as a line with `-` and is gone once
+you confirm; answer `N` to keep the file as it is. `--yes` asks nothing and leaves a `compose.yaml` that differs alone;
+`--force` restarts the app even without a new version, e.g. after editing `.env`.
+
 Don't update with `docker-compose pull` and `up -d`: that makes no backup and can't go back.
 `sudo docker-compose up -d` on its own is for a changed setting in `.env` or `compose.yaml` (but not for the image's
 name), and never while `db-backups/` has a file starting with `UPDATE-` or `UNDO-`.
@@ -477,7 +485,8 @@ other one stays as it is until you do the same there, with its folder and contai
    under **Unterlagen**.
    *You see:* your note, to compare with in step 7.
 3. **Bring the new update script to the NAS, before anything else.** Untick the nightly task in **Task Scheduler**.
-   Then, with `compose.yaml` on the NAS still unchanged, run on your computer, from an up-to-date `main`:
+   Then run on your computer, from an up-to-date `main`, and answer **N** when it asks about `compose.yaml` (the
+   repository's file names the Go backend):
    ```sh
    scripts/deploy-nas.sh
    ```
@@ -503,7 +512,8 @@ other one stays as it is until you do the same there, with its folder and contai
    *You see:* `sudo ls db-backups` lists `before-go.sqlite.gz` and `before-go-files` (the latter only if a file was ever
    uploaded), and the app is back. Delete both when the trial is over. If it says that there is a copy already although Go
    has never run (a try broken off, or one from long ago), delete both and do this step again.
-4. **Edit `compose.yaml` on the NAS.** The switch is one line, in the `backend:` part:
+4. **Edit `compose.yaml` on the NAS**, or skip this step and answer **y** in step 5: the repository's file has all of
+   it. By hand, the switch is one line, in the `backend:` part:
    ```yaml
        image: ghcr.io/frankandreas/family-job-tracking/backend-go:latest
    ```
