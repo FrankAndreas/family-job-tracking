@@ -166,3 +166,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker compose config --quiet
+      # The script that brings it to the NAS, with a folder in the NAS's place
+      - run: shellcheck --severity=warning scripts/deploy-nas.sh scripts/test-deploy-nas.sh
+      - run: scripts/test-deploy-nas.sh
