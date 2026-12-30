@@ -2,7 +2,7 @@
 
 The app runs as two containers from images on GitHub Container Registry (GHCR):
 
-- **backend** (`ghcr.io/frankandreas/family-job-tracking/backend-go`): the API; the database and all
+- **backend** (`ghcr.io/frankandreas/family-job-tracking/backend`): the API; the database and all
   attachments live in `./data`
 - **frontend** (`ghcr.io/frankandreas/family-job-tracking/frontend`): nginx serving the app on port
   8080 inside the container, forwarding `/api` to the backend
@@ -417,7 +417,7 @@ waiting.
 4. To go back to the previous version instead, turn off the nightly task and do steps 2 and 3 of [the failed
    rollback](#if-the-log-says-the-rollback-failed-too). Then there are two ways:
    - **Keep everything that was entered** (try this first): leave the database and the files as they are. The previous
-     version can usually go on with them; Python and Go share the database.
+     version can usually go on with them.
    - **Give up what was entered since the update began**, only if the previous version can't work with the database: put
      the database and the files that the message names back as in [Putting a copy back](#putting-a-copy-back), but
      **leave out the last two lines of both blocks there** (`docker start` and `docker restart`). They would start the
@@ -467,143 +467,61 @@ sudo docker start jobs-backend
 sudo docker restart jobs-frontend
 ```
 
-## Trying the Go backend
+## The backend image is Go
 
-The same app also exists as a Go backend (image `backend-go`), which needs much less memory. It uses the same database,
-the same files and the same `.env`, so you can switch back at any time. Always switch with the update script
-(`scripts/deploy-nas.sh`, or the script on the NAS), never with `docker-compose up`: the script backs up first and goes
-back by itself if the new backend doesn't come up.
+The backend was written in Python until December 2026. Since then `…/backend:latest` is the Go backend, which needs much
+less memory and uses the same database, files and `.env`.
 
-Only you can do these steps (they need your GitHub account and the NAS). With a second instance, try one first; the
-other one stays as it is until you do the same there, with its folder and container names.
+- **`compose.yaml` names `…/backend-go:latest`** (the Go backend's name while both existed): it is the same image and still
+  gets every update, for now. Run `scripts/deploy-nas.sh` and answer **y** when it shows the repository's `compose.yaml`,
+  or change the line by hand and run it with `--force`:
+  ```yaml
+      image: ghcr.io/frankandreas/family-job-tracking/backend:latest
+  ```
+  *You see:* `Update complete, backend healthy`.
+- **`compose.yaml` is from before the Go backend:** run `scripts/deploy-nas.sh` and answer **y**, too. By hand, it needs
+  these two in the `backend:` part:
+  ```yaml
+      environment:
+        - GOMEMLIMIT=64MiB        # a new line beside the others
+  ```
+  ```yaml
+      healthcheck:
+        test: [ "CMD-SHELL", "family-jobs healthcheck 2>/dev/null || python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/health\")' 2>/dev/null || exit 1" ]
+  ```
 
-1. **Make the image public.** After the change is merged and CI is green: GitHub → your profile → **Packages** →
-   `family-job-tracking/backend-go` → **Package settings** → **Change visibility** → **Public**.
-   *You see:* the package says **Public**. (If you keep it private, the NAS needs `sudo docker login ghcr.io`, see
-   [Automatic updates](#automatic-updates).)
-2. **Take a note** of the number of applications on the **Übersicht**, of mails in the **Posteingang** and of documents
-   under **Unterlagen**.
-   *You see:* your note, to compare with in step 7.
-3. **Bring the new update script to the NAS, before anything else.** Untick the nightly task in **Task Scheduler**.
-   Then run on your computer, from an up-to-date `main`, and answer **N** when it asks about `compose.yaml` (the
-   repository's file names the Go backend):
-   ```sh
-   scripts/deploy-nas.sh
-   ```
-   *You see:* the diff of `nas-update.sh` to confirm, then `Database backup: …` (no such line if nothing was entered
-   since the last backup: that one is current then) and at the end `Up to date` or `Update complete, backend healthy`.
-   If it says `FAILED`, stop here and tick the task again.
+**Never switch with `docker-compose up` or in Container Manager.** Change the image's name, then run the script. Only the
+script backs up first and can go back.
 
-   **At once, keep a copy from before Go**, which no nightly run deletes (the other backups are gone after about a
-   week). On the NAS; the app is stopped for the moment of the copy, and the files are hard links that take no room. A
-   copy from an earlier try is never written over, so it stays the one from before Go has run:
-   ```bash
-   cd /volume1/docker/family-jobs
-   sudo docker stop jobs-backend
-   sudo sh -c 'if [ -e db-backups/before-go.sqlite.gz ] || [ -e db-backups/before-go-files ]; then
-           echo "There is a copy from before Go already: it stays as it is"
-       else
-           if [ -d data/files ]; then cp -al data/files db-backups/before-go-files; fi
-           cp "$(ls -1t db-backups/jobs-*.sqlite.gz | head -n1)" db-backups/before-go.sqlite.gz
-       fi'
-   sudo docker start jobs-backend
-   sudo docker restart jobs-frontend
-   ```
-   *You see:* `sudo ls db-backups` lists `before-go.sqlite.gz` and `before-go-files` (the latter only if a file was ever
-   uploaded), and the app is back. Delete both when the trial is over. If it says that there is a copy already although Go
-   has never run (a try broken off, or one from long ago), delete both and do this step again.
-4. **Edit `compose.yaml` on the NAS**, or skip this step and answer **y** in step 5: the repository's file has all of
-   it. By hand, the switch is one line, in the `backend:` part:
-   ```yaml
-       image: ghcr.io/frankandreas/family-job-tracking/backend-go:latest
-   ```
-   A `compose.yaml` from before this change also needs these two once (they fit both backends and stay):
-   ```yaml
-       environment:
-         - GOMEMLIMIT=64MiB        # a new line beside the others
-   ```
-   ```yaml
-       healthcheck:
-         test: [ "CMD-SHELL", "family-jobs healthcheck 2>/dev/null || python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/health\")' 2>/dev/null || exit 1" ]
-   ```
-   Keep the indentation of the file. If the backend or the frontend has a `build:` line, delete it. Then, in the app
-   folder on the NAS, run `sudo docker-compose config -q`.
-   *You see:* it prints nothing.
-5. **Switch.** On your computer:
-   ```sh
-   scripts/deploy-nas.sh
-   ```
-   *You see:* `nas-update.sh: unchanged`, `Updating: backend` and at the end `Update complete, backend healthy` (a few
-   minutes). If it says `Up to date`, the file on the NAS wasn't changed. If it says `rolled back`, the Python app runs
-   again with your data: keep the log (`sudo cat logs/update.log`), change the image line back to `…/backend:latest`,
-   do step 6 and stop there.
-6. **Tick the nightly task again**, however step 5 ended; only after `THE ROLLBACK FAILED TOO` do
-   [its own steps](#if-the-log-says-the-rollback-failed-too) first.
-   *You see:* it is ticked in **Task Scheduler**.
-7. **Check the app:**
-   - [ ] log in at home, on a phone and on a computer, and once from outside; *you see:* the numbers of your note
-   - [ ] add an event with a file to an application, and open the file; *you see:* both in the timeline
-   - [ ] send a mail to an application's `+tag` address, and forward one from your mail program; *you see:* each in its
-     timeline or in the **Posteingang** (a refused one bounces: report it)
-   - [ ] **Unterlagen → Dossier als PDF:** build the dossier once and **look through every page**; *you see:* every
-     ticked document, all pages, readable, none blank
-   - [ ] **Einstellungen:** **Test-Erinnerung senden**; *you see:* the mail arrives
-   - [ ] **Einstellungen → Daten exportieren**; *you see:* a ZIP with the CSV files and `files/`, which opens
-   - [ ] memory: on the NAS `sudo docker stats --no-stream jobs-backend`, once right away and once after the dossier;
-     *you see:* far less than Python's (see below)
-   - [ ] next morning: `sudo cat logs/update.log` and `sudo docker logs jobs-backend`; *you see:* `Up to date`, no errors
+**Memory:** at rest and freshly started, `sudo docker stats --no-stream jobs-backend` shows about 15 MiB. After a dossier
+or a large mail it can show well over 100: that includes files the system keeps in memory as long as nothing else wants
+it, so it is no leak. Worry if it stays above 40 at rest the next morning **and** keeps growing from day to day.
 
-### Reading the memory numbers
+**A database that doesn't fit** stops the backend from starting instead of being changed; the script then goes back.
 
-Measured on a development computer with invented data, in MiB, 30 seconds after each step:
+### The way back to Python
 
-| Step | Go: the app's own | Go: `docker stats` at most | Python: the app's own | Python: `docker stats` at most |
-|---|---|---|---|---|
-| At rest, freshly started | 11 | 15 | 75 | 82 |
-| After a dossier with ten photos | 14 | 132 | 153 | 267 |
+The last Python image stays available and uses the same database. Set this line in `compose.yaml` on the NAS and run
+`nas-update.sh` there (`scripts/deploy-nas.sh` would offer to replace the file again: answer **N**):
 
-`docker stats` shows a number between the two: the app's own memory, which only the app can give back, plus files the
-system has read and keeps in memory as long as nothing else wants it. So a Go number well above 15 after a dossier or a
-large mail is no leak. Compare like with like: at rest and freshly started, Go should be far below Python (about 15
-against 80). Worry if it stays above 40 at rest the next morning **and** keeps growing from day to day.
+```yaml
+    image: ghcr.io/frankandreas/family-job-tracking/backend:sha-fb158ac
+```
 
-### What differs for the family
-
-The pages, logins, addresses and reminders are the same. What somebody could notice:
-
-- **Dossier:** bookmarks and document information of the single PDFs are not carried over; a transparent picture gets a
-  white background; the size shown in the preview is another. A few damaged PDFs that Python still took are now listed
-  as skipped in the preview (print such a PDF to a new PDF), and one that takes more than 30 seconds or too much memory
-  is refused with its name.
-- **Mails:** a very unusual one (hundreds of parts, a rare character set) can arrive as unreadable; it is kept in the
-  **Posteingang** as `.eml`.
-- **A database that doesn't fit** stops the Go backend from starting instead of being changed; the script then goes
-  back.
-
-The full list is in `docs/superpowers/specs/2026-12-23-go-backend-design.md`, "Deliberate differences".
-
-### The way back
-
-Change the image line in `compose.yaml` back to `ghcr.io/frankandreas/family-job-tracking/backend:latest` and run
-`scripts/deploy-nas.sh` (or the script on the NAS). The healthcheck line and `GOMEMLIMIT` stay.
-*You see:* `Updating: backend` and `Update complete, backend healthy`. Python goes on with everything entered with Go:
-going back by the image name **puts no older database in**.
-
-Only if the data itself went wrong under Go: go back by the image name as above, turn off the nightly task, and put
-`before-go.sqlite.gz` and `before-go-files` back as in [Putting a copy back](#putting-a-copy-back). Everything entered
-since that copy is then gone from the app (it is kept in `db-backups/replaced-…`). Turn the task on again.
+It goes on with everything entered with Go: changing the image's name **puts no older database in**. This image gets no
+more updates, security fixes included, so it is for an emergency only.
 
 ### Old backups
 
 A database from before the family hub (PINs, no logins at the hub) can't be used by the Go backend: it refuses to start
-(`none of the database's people is linked to the family hub`), and the script goes back to Python. To use such a
-backup, give it to the **Python** image first:
+(`none of the database's people is linked to the family hub`). To use such a backup, give it to the **Python** image
+first:
 
-1. Turn off the nightly task. Make sure the app runs Python: the image line in `compose.yaml` ends in
-   `/backend:latest`, and if you had to change it, run the script once ([The way back](#the-way-back)).
+1. Turn off the nightly task, and switch to [the last Python image](#the-way-back-to-python).
 2. Put the old database back as in [Putting a copy back](#putting-a-copy-back). The Python backend updates it when it
    starts.
-3. **Log in there once**, which links the people to the hub. Then turn the task on again, and switch to Go if you like.
+3. **Log in there once**, which links the people to the hub. Then change the image's name back to `…/backend:latest`, run
+   the script, and turn the task on again.
 
 ## A second, separate instance
 

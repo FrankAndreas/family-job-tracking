@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Tests scripts/nas-update.sh with real containers: the switch between the Python and the Go backend, updates that go
+# Tests scripts/nas-update.sh with real containers: the switch between the old Python and the Go backend, updates that go
 # wrong, power cuts, a second instance, and nights without news. Each case looks at the running image, the people in the
 # database, the files and the exit code. All data is invented.
 #   scripts/test-nas-update.sh [case...]      (default: all; the names are at the end of this file)
 # PART=2/3: only the second of three parts (they can run at once, each with a PORT of its own, ten apart).
-# GO_IMAGE: the Go backend's image to use instead of building it (backend-go/Dockerfile); PYTHON_IMAGE: the Python one's
-# instead of building it (backend/Dockerfile); NAS_UPDATE: another script to test;
+# GO_IMAGE: the backend's image to use instead of building it (backend/Dockerfile); PYTHON_IMAGE: the Python backend's
+# (default: the last one published, which is pulled); NAS_UPDATE: another script to test;
 # COMPOSE_V1=1: with docker-compose 1.29 (from its Docker image), as on an older DSM, instead of "docker compose". It can't
 # replace containers on Docker 25 or newer, so this needs an older one, such as the image docker:20.10-dind.
 #
@@ -86,8 +86,11 @@ take() { # <name> <image given or empty> <folder with the Dockerfile, which is a
     if [ -n "$2" ]; then docker tag "$2" "$run/$1"; else docker build -q -t "$run/$1" "$root/$3" >/dev/null; fi
 }
 echo "== Images"
-take python "${PYTHON_IMAGE:-}" backend
-take go "${GO_IMAGE:-}" backend-go
+# The way back from Go (README_DOCKER.md, "The backend image is Go"); it stays on this machine after the test
+python_image="${PYTHON_IMAGE:-ghcr.io/frankandreas/family-job-tracking/backend:sha-fb158ac}"
+docker image inspect "$python_image" >/dev/null 2>&1 || docker pull -q "$python_image" >/dev/null
+take python "$python_image"
+take go "${GO_IMAGE:-}" backend
 # A newer Python backend
 printf 'FROM %s\nLABEL version=two\n' "$run/python" | docker build -q -t "$run/python-two" - >/dev/null
 # The frontend's nginx with its real settings, without the page
@@ -175,7 +178,7 @@ CMD []
 EOF
 
 # --- the healthcheck -------------------------------------------------------------------------------------------------
-# README_DOCKER.md ("Trying the Go backend") gives the compose file's line, which Andreas copies to the NAS
+# README_DOCKER.md ("The backend image is Go") gives the compose file's line, to copy to the NAS
 both_test=$(grep -o 'test: \[ "CMD-SHELL", "family-jobs healthcheck .*' "$root/README_DOCKER.md" | head -n1 || true)
 if [ -z "$both_test" ] || ! grep -qF "$both_test" "$root/docker-compose.yml"; then
     echo "the healthcheck line isn't the same in README_DOCKER.md and docker-compose.yml, or is missing" >&2
@@ -582,6 +585,24 @@ for _ in range(50):
 os._exit(0)
 ' "$1"
 }
+go_renamed_to_backend() { # README_DOCKER.md, "The backend image is Go": the same image under its other name
+    start go backend-go
+    publish go backend
+    name_image backend
+    update "" --force    # as deploy-nas.sh does after a new compose file
+    same "exit code" "$code" 0
+    backend_is go
+    same "the name" "$(container backend '{{.Config.Image}}')" "$run/backend:latest"
+    same "people" "$(people)" "Annika"
+    untouched
+    publish go-rename backend
+    update
+    same "a broken version under the new name: exit code" "$code" 1
+    backend_is go
+    same "people" "$(people)" "Annika"
+    untouched
+}
+
 hot_journal() { # no update without a backup, and a line in the log that says why
     local from
     for from in "python backend go backend-go" "go backend-go python backend"; do
@@ -1207,7 +1228,7 @@ first_run_on_the_nas() { # the new script, the old compose file (Python's health
     says "Update complete, backend healthy"
     backend_is python-two
     same "people" "$(people)" "Annika"
-    # README_DOCKER.md, "Trying the Go backend": the image's name only, the healthcheck not yet
+    # README_DOCKER.md, "The backend image is Go": the healthcheck not changed yet
     name_image backend-go
     timeout=40 update
     same "Go with the old healthcheck: exit code" "$code" 0
@@ -1383,57 +1404,10 @@ gave_up_before_the_old_version_started() { # the new version's container is stil
     untouched
 }
 
-# The script that is on the NAS today: the one on main. A clone without that commit can't run the cases that need it
+# The script that was on the NAS before the Go backend. A clone without that commit can't run the cases that need it
 todays_script() { git -C "$root" show 078d3a1:scripts/nas-update.sh; }
 have_todays_script() {
     todays_script >/dev/null 2>&1 || { bad "the commit with today's script, 078d3a1, isn't in this clone (git fetch --unshallow)"; return 1; }
-}
-
-before_the_switch() { # README_DOCKER.md, "Trying the Go backend": the copies to keep from before Go
-    local commands step n
-    have_todays_script || return 0
-    start python backend
-    update    # a backup from weeks ago
-    todays_script > "$app/nas-update.sh"
-    "$tmp/add-person" Later
-    update    # today's script
-    # The README's step: what it has Andreas run on his computer brings the new script to the NAS and runs it
-    step=$(awk '/^## Trying the Go backend/{ go = 1 } go && /^3\. /{ on = 1 } go && /^4\. /{ exit } on' "$root/README_DOCKER.md")
-    if grep -q 'deploy-nas\.sh' <<<"$step"; then
-        cp "$script" "$app/nas-update.sh"
-        update
-        same "the run of that step" "$code" 0
-    fi
-    commands=$(awk '!code && /^ *```bash *$/ { code = 1; indent = index($0, "`") - 1; next }
-        code && /^ *```/ { code = 0; next } code { print substr($0, indent + 1) }' <<<"$step")
-    same "the README has the commands" "$(grep -c 'before-go' <<<"$commands" | sed 's/^[1-9].*/some/')" some
-    follow "$commands"
-    same "the database from before, with what was entered last" "$(people_in "$app/db-backups/before-go.sqlite.gz")" "Annika Later"
-    same "the files from before" "$(cat "$app/db-backups/before-go-files/_posteingang/Annika-mail")" "the mail of Annika"
-    same "the app runs again" "$(people)" "Annika Later"
-    age "30 days" "$app/db-backups/before-go.sqlite.gz"
-    for n in 1 2 3 4 5 6; do
-        echo old | gzip > "$app/db-backups/jobs-2026010$n-000000.sqlite.gz"
-        age "$((20 - n)) days" "$app/db-backups/jobs-2026010$n-000000.sqlite.gz"
-    done
-    name_image backend-go
-    update
-    same "exit code" "$code" 0
-    same "the copy of the database stays" "$(people_in "$app/db-backups/before-go.sqlite.gz")" "Annika Later"
-    same "and that of the files" "$(cat "$app/db-backups/before-go-files/Annika-file")" "the file of Annika"
-    # The step done again after Go has run: the copy from before Go is not written over
-    "$tmp/add-person" UnderGo; "$tmp/add-file" UnderGo
-    update
-    follow "$commands"
-    same "the step again: the copy of the database stays" "$(people_in "$app/db-backups/before-go.sqlite.gz")" "Annika Later"
-    same "and that of the files" "$(find "$app/db-backups/before-go-files" -name 'UnderGo*' | wc -l)" 0
-    same "the app runs" "$(people)" "Annika Later UnderGo"
-    # README_DOCKER.md, "The way back": the data from before Go
-    put_a_copy_back db-backups/before-go.sqlite.gz db-backups/before-go-files
-    same "put back: people" "$(people)" "Annika Later"
-    same "put back: the files" "$(stored Annika-file), $(stored UnderGo-file)" "the file of Annika, (gone)"
-    same "what was replaced is kept" "$(cat "$app"/db-backups/replaced-files-*/UnderGo-file)" "the file of UnderGo"
-    same "the database too" "$(find "$app/db-backups" -maxdepth 1 -name 'replaced-*.db' | wc -l)" 1
 }
 
 wrong_compose() { # a slip in compose.yaml: the new backend would start with an empty database, or without the files
@@ -2394,7 +2368,7 @@ wanted_images() { # as recorded from both composes, shortened; "backend" is also
       - CMD-SHELL
       - family-jobs healthcheck 2>/dev/null || python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/health\")'
         2>/dev/null || exit 1
-    image: ghcr.io/frankandreas/family-job-tracking/backend-go:latest
+    image: ghcr.io/frankandreas/family-job-tracking/backend:latest
     user: 999:999
   frontend:
     depends_on:
@@ -2412,7 +2386,7 @@ services:
     environment:
       DATABASE_URL: sqlite:///./data/jobs.db
       image: wrong
-    image: ghcr.io/frankandreas/family-job-tracking/backend-go:latest
+    image: ghcr.io/frankandreas/family-job-tracking/backend:latest
     networks:
       default: null
     volumes:
@@ -2446,13 +2420,13 @@ networks:
         PREFIX=jobs-papa previous_name ghcr.io/frankandreas/family-job-tracking/backend:latest
     ) > "$tmp/output" 2>&1 || true
     same "the images" "$(paste -sd ' ' "$tmp/output")" "$(echo \
-        ghcr.io/frankandreas/family-job-tracking/backend-go:latest ghcr.io/frankandreas/family-job-tracking/frontend:latest \
-        ghcr.io/frankandreas/family-job-tracking/backend-go:latest ghcr.io/frankandreas/family-job-tracking/frontend:latest \
+        ghcr.io/frankandreas/family-job-tracking/backend:latest ghcr.io/frankandreas/family-job-tracking/frontend:latest \
+        ghcr.io/frankandreas/family-job-tracking/backend:latest ghcr.io/frankandreas/family-job-tracking/frontend:latest \
         localhost:5000/family-job-tracking/backend:previous localhost:5000/family-job-tracking/backend:previous \
         ghcr.io/frankandreas/family-job-tracking/backend:previous-jobs-papa)"
 }
 
-all="help_text wanted_images healthcheck python_to_go hot_journal unlinked_people go_refuses_the_database
+all="help_text wanted_images healthcheck python_to_go go_renamed_to_backend hot_journal unlinked_people go_refuses_the_database
     no_files_yet moved_by_the_new_version second_instance shared_names python_to_broken_go python_to_wrecking_go go_to_python crashing_go_to_python
     go_to_broken_go first_run_on_the_nas nothing_new old_backups cut_off_backup cut_off_second_backup wrong_backup
     failed_restore files_cannot_be_copied nas_that_keeps_no_times power_cut_and_a_day_of_use
@@ -2461,7 +2435,7 @@ all="help_text wanted_images healthcheck python_to_go hot_journal unlinked_peopl
     cut_off_while_undoing copy_of_a_damaged_database no_copy_of_the_database cut_off_frontend_update marker_that_stays
     backend_that_does_not_stop busybox_tools full_disk broken_frontend app_down_and_no_update no_containers
     image_not_there compose_file_with_a_mistake two_at_once stale_lock only_the_frontend gave_up_before_the_old_version_started
-    before_the_switch wrong_compose first_installation compose_changed_after_a_cut deleted_by_the_new_version
+    wrong_compose first_installation compose_changed_after_a_cut deleted_by_the_new_version
     power_cut_around_the_snapshot snapshot_without_links snapshot_gone
     missing_after_a_healthy_update docker_goes_away started_by_hand same_second_copies nas_folder_in_the_copy
     compose_file_with_a_mistake_after_a_cut busybox_as_root links_in_the_files_folder the_files_folder_is_a_link

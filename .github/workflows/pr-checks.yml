@@ -5,32 +5,10 @@ on:
   workflow_call:
 
 jobs:
+  # The backend: formatting, vet and tests run in the dev image, the same one scripts/go-dev.sh builds
+  # locally (built with the GitHub Actions cache: a cold build takes several minutes)
   backend:
     name: Backend tests
-    # Not ubuntu-latest: 26.04 has no Python 3.14.4 (below)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          # The exact version the Go backend's tables are made with (below): patch releases can read odd input differently
-          python-version: '3.14.4'
-          cache: 'pip'
-      - run: pip install -r backend/requirements.txt -r tests/requirements.txt
-      # The Go backend's tests compare with tables made from this code (backend-go/internal/*/testdata), and its schema
-      # is made of it: a model or rule changed here alone fails
-      - name: The Go backend's tables are Python's
-        run: |
-          python scripts/python-values.py
-          git add --intent-to-add backend-go/internal
-          git diff --exit-code -- backend-go/internal
-      # The tests run the API in-process against a temporary SQLite database (see tests/conftest.py)
-      - run: pytest
-
-  # The Go backend (backend-go/): formatting, vet and tests run in the dev image, the same one scripts/go-dev.sh builds
-  # locally (built with the GitHub Actions cache: a cold build takes several minutes)
-  backend-go:
-    name: Go backend tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -38,8 +16,8 @@ jobs:
       - name: Build the dev image
         uses: docker/build-push-action@v7
         with:
-          context: backend-go
-          file: backend-go/dev.Dockerfile
+          context: backend
+          file: backend/dev.Dockerfile
           tags: family-jobs-go-dev
           load: true
           cache-from: type=gha,scope=go-dev
@@ -47,20 +25,17 @@ jobs:
       # As the runner's user, not root, who may read and write everything: some tests take rights away
       - name: Check formatting, vet and test
         run: |
-          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/src -w /src/backend-go \
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/src -w /src/backend \
             -e HOME=/tmp -e GOCACHE=/tmp/go-build -e GOMODCACHE=/tmp/go-mod -e GOFLAGS=-buildvcs=false \
             family-jobs-go-dev sh -c 'unformatted=$(gofmt -l .) && { [ -z "$unformatted" ] || { echo "gofmt: $unformatted"; false; }; } && go vet ./... && go test -race -timeout 20m ./...'
-      # Each Python test has its Go test, or a line in backend-go/parity-exceptions.txt saying why not
-      - name: Every Python test has a Go test
-        run: scripts/test-parity.sh
       # The generated query code is committed: it must be what sqlc (the version the dev image pins) makes of the
       # queries now. Untracked files count as a difference too
       - name: Check the generated queries
         run: |
-          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/src -w /src/backend-go -e HOME=/tmp \
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/src -w /src/backend -e HOME=/tmp \
             family-jobs-go-dev sqlc generate
-          git add --intent-to-add backend-go/internal/db/q
-          git diff --exit-code -- backend-go/internal/db/q
+          git add --intent-to-add backend/internal/db/q
+          git diff --exit-code -- backend/internal/db/q
 
   frontend:
     name: Frontend lint, type-check and build
@@ -126,7 +101,7 @@ jobs:
       - run: npm run type-check
       - run: npm test
 
-  # The NAS's update script with real containers of both backends: switching in both directions, undoing a broken
+  # The NAS's update script with real containers: switching from and to the last Python image, undoing a broken
   # update, recovering from a power cut, keeping the files, a second instance (scripts/test-nas-update.sh, in three parts)
   nas-update:
     name: Update script (${{ matrix.part }})
@@ -139,20 +114,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # One case runs the script that is on the NAS today, from the history
+          # One case runs the update script from before the Go backend, from the history
           fetch-depth: 0
       - name: Check the shell scripts
         run: shellcheck --severity=warning scripts/nas-update.sh scripts/test-nas-update.sh scripts/deploy-nas.sh
       - uses: docker/setup-buildx-action@v4
-      - name: Build the Go backend's image
+      - name: Build the backend's image
         uses: docker/build-push-action@v7
         with:
-          context: backend-go
+          context: backend
           tags: family-jobs-go-nas
           load: true
           cache-from: |
             type=gha,scope=go-nas
-            type=gha,scope=backend-go
+            type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=go-nas
       - name: Test the update script
         run: scripts/test-nas-update.sh

@@ -6,15 +6,12 @@
 # folder must exist and belong to that user before the first start; it holds the
 # database and all attachments.
 #
-# The backend exists twice: the image ".../backend-go" (Go) and the former ".../backend" (Python), on the same data
-# (README_DOCKER.md, "Trying the Go backend" and "The way back").
-#
 # To try your local changes instead: docker compose up -d --build
 
 services:
   backend:
-    image: ghcr.io/frankandreas/family-job-tracking/backend-go:latest
-    build: ./backend-go
+    image: ghcr.io/frankandreas/family-job-tracking/backend:latest
+    build: ./backend
     container_name: ${CONTAINER_PREFIX:-jobs}-backend
     user: "${PUID:-999}:${PGID:-999}"
     volumes:
@@ -22,7 +19,7 @@ services:
     environment:
       - DATABASE_URL=sqlite:///./data/jobs.db
       - DATA_DIR=/app/data
-      # For the Go backend, where Go collects garbage early enough to stay small; Python ignores it
+      # Go collects garbage early enough to stay below this
       - GOMEMLIMIT=64MiB
       - TZ=${TZ:-Europe/Zurich}
       # The login is the family hub's (FrankAndreas/family-hub): how this
@@ -39,7 +36,7 @@ services:
       - MAIL_FROM=${MAIL_FROM:-}
     restart: unless-stopped
     healthcheck:
-      # Fits both backends: the Go image has no Python, the Python one no "family-jobs"
+      # Fits the last Python image, too (README_DOCKER.md, "The backend image is Go"): it has no "family-jobs"
       test: [ "CMD-SHELL", "family-jobs healthcheck 2>/dev/null || python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/health\")' 2>/dev/null || exit 1" ]
       interval: 30s
       timeout: 10s
