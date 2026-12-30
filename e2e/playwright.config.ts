@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 import path from 'node:path';
 
 // The pages in a real browser, with the API's answers from tests/api.ts (typed with the frontend's own types): no
-// backend, family hub or database. The backend's behaviour is tested by pytest (tests/)
+// backend, family hub or database. The backend's behaviour is tested by its own tests (backend/)
 export const FRONTEND = 'http://localhost:3120';
 
 export default defineConfig({

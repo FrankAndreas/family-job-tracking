@@ -1,11 +1,7 @@
-# Python
+# What the former Python backend left in older checkouts
 __pycache__/
-*.py[cod]
 venv/
-.venv/
 .pytest_cache/
-.mypy_cache/
-.coverage
 
 # App data (database and attachments; keep the folder so Docker doesn't create it as root)
 data/*
