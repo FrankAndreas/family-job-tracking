@@ -34,6 +34,7 @@ APP_SERVICES="backend frontend"
 BACKUP_KEEP=5        # always keep at least the newest 5 backups
 BACKUP_MIN_DAYS=7    # and every backup younger than 7 days
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-300}
+BACKUP_PAUSE=${BACKUP_PAUSE:-10}    # seconds before a backup that failed is tried again
 MISSING_OK=5         # so many files may be gone after an update without a mail about it
 
 FORCE=0
@@ -426,11 +427,19 @@ if db.execute("SELECT count(*) FROM sqlite_master WHERE type = ? AND name IN (?,
 '
 }
 
-# Makes a checked backup in the file $1, which is either the whole backup or left as it was
+# Makes a checked backup in the file $1, which is either the whole backup or left as it was. Tried up to three times: on a
+# busy machine Docker may lose the end of what a container writes
 make_backup() {
-    # Removed first: the rest of a run that was killed may still be writing to it
-    rm -f "$PARTIAL"
-    { backup_sqlite | gzip > "$PARTIAL" && backup_is_good "$PARTIAL" && database_is_sound "$PARTIAL" && mv "$PARTIAL" "$1"; } 2>>"$LOG_FILE"
+    local try
+    for try in 1 2 3; do
+        # Removed first: the rest of a run that was killed may still be writing to it
+        rm -f "$PARTIAL"
+        { backup_sqlite | gzip > "$PARTIAL" && backup_is_good "$PARTIAL" && database_is_sound "$PARTIAL" && mv "$PARTIAL" "$1"; } 2>>"$LOG_FILE" \
+            && return 0
+        [ "$try" -lt 3 ] || return 1
+        log "Copying the database failed (reason in $LOG_FILE), trying again"
+        sleep "$BACKUP_PAUSE"
+    done
 }
 
 # Gives the names in compose.yaml to the images from before, right before compose starts one of them. A second instance
