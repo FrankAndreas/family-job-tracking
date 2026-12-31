@@ -56,7 +56,7 @@ func (q *Queries) ActiveApplications(ctx context.Context) ([]Application, error)
 }
 
 const activeUserByEmail = `-- name: ActiveUserByEmail :one
-SELECT id, name, is_admin, email, wants_reminders, hub_id, is_active, email_from_hub, theme, created_at FROM users WHERE email = ? AND is_active = 1 ORDER BY id LIMIT 1
+SELECT id, name, is_admin, email, wants_reminders, hub_id, is_active, email_from_hub, theme, created_at, last_reminder_sent_at FROM users WHERE email = ? AND is_active = 1 ORDER BY id LIMIT 1
 `
 
 func (q *Queries) ActiveUserByEmail(ctx context.Context, email sql.NullString) (User, error) {
@@ -73,6 +73,7 @@ func (q *Queries) ActiveUserByEmail(ctx context.Context, email sql.NullString) (
 		&i.EmailFromHub,
 		&i.Theme,
 		&i.CreatedAt,
+		&i.LastReminderSentAt,
 	)
 	return i, err
 }

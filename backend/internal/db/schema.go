@@ -13,6 +13,7 @@ import (
 // before gets them at the start, with NULL in every row.
 var added = []struct{ table, column, kind string }{
 	{"applications", "snoozed_until", "DATE"},
+	{"users", "last_reminder_sent_at", "DATETIME"},
 }
 
 // addColumns gives the database the added columns it lacks.

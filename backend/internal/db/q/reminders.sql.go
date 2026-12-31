@@ -58,24 +58,37 @@ func (q *Queries) OpenSuggestions(ctx context.Context) ([]Suggestion, error) {
 
 const reminderRecipients = `-- name: ReminderRecipients :many
 
-SELECT email FROM users WHERE wants_reminders = 1 AND email IS NOT NULL AND is_active = 1 ORDER BY name
+SELECT id, name, email, last_reminder_sent_at FROM users
+WHERE wants_reminders = 1 AND email IS NOT NULL AND is_active = 1 ORDER BY name
 `
+
+type ReminderRecipientsRow struct {
+	ID                 int64
+	Name               string
+	Email              sql.NullString
+	LastReminderSentAt stored.NullTime
+}
 
 // reminders.py's reads and writes. The run stores only the reminder's own columns, so that settings somebody saves
 // while a mail is sent stay as saved.
-func (q *Queries) ReminderRecipients(ctx context.Context) ([]sql.NullString, error) {
+func (q *Queries) ReminderRecipients(ctx context.Context) ([]ReminderRecipientsRow, error) {
 	rows, err := q.db.QueryContext(ctx, reminderRecipients)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []sql.NullString
+	var items []ReminderRecipientsRow
 	for rows.Next() {
-		var email sql.NullString
-		if err := rows.Scan(&email); err != nil {
+		var i ReminderRecipientsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Email,
+			&i.LastReminderSentAt,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, email)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -132,5 +145,19 @@ UPDATE settings SET last_reminder_attempt_at = ?, last_reminder_error = NULL WHE
 
 func (q *Queries) SetTestReminderSent(ctx context.Context, lastReminderAttemptAt stored.NullTime) error {
 	_, err := q.db.ExecContext(ctx, setTestReminderSent, lastReminderAttemptAt)
+	return err
+}
+
+const setUserReminderSent = `-- name: SetUserReminderSent :exec
+UPDATE users SET last_reminder_sent_at = ? WHERE id = ?
+`
+
+type SetUserReminderSentParams struct {
+	LastReminderSentAt stored.NullTime
+	ID                 int64
+}
+
+func (q *Queries) SetUserReminderSent(ctx context.Context, arg SetUserReminderSentParams) error {
+	_, err := q.db.ExecContext(ctx, setUserReminderSent, arg.LastReminderSentAt, arg.ID)
 	return err
 }

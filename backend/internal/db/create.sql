@@ -10,6 +10,7 @@ CREATE TABLE users (
 	email_from_hub BOOLEAN NOT NULL,
 	theme VARCHAR(20),
 	created_at DATETIME NOT NULL,
+	last_reminder_sent_at DATETIME,
 	UNIQUE (name),
 	UNIQUE (hub_id)
 );

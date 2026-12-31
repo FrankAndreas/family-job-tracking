@@ -14,6 +14,7 @@ import (
 
 	"github.com/frankandreas/family-job-tracking/backend/internal/db"
 	"github.com/frankandreas/family-job-tracking/backend/internal/db/q"
+	"github.com/frankandreas/family-job-tracking/backend/internal/db/stored"
 	"github.com/frankandreas/family-job-tracking/backend/internal/localtime"
 	"github.com/frankandreas/family-job-tracking/backend/internal/pytext"
 	"github.com/frankandreas/family-job-tracking/backend/internal/status"
@@ -48,7 +49,7 @@ func (d Digest) Empty() bool {
 	return len(d.Due) == 0 && d.InboxCount == 0 && len(d.NewSuggestions) == 0 && len(d.DeadlineSoon) == 0
 }
 
-// suggestionLists are the open suggestions made since the last reminder, and older ones whose deadline is near.
+// suggestionLists are the open suggestions whose deadline is near, and of the others those made since the last reminder.
 func suggestionLists(ctx context.Context, tx *q.Queries, since sql.Null[time.Time], today time.Time) (fresh, soon []SuggestionItem, err error) {
 	open, err := tx.OpenSuggestions(ctx)
 	if err != nil {
@@ -60,18 +61,19 @@ func suggestionLists(ctx context.Context, tx *q.Queries, since sql.Null[time.Tim
 			item.Deadline = &s.Deadline.V.Time
 		}
 		switch {
-		case !since.Valid || s.CreatedAt.After(since.V):
-			fresh = append(fresh, item)
 		case item.Deadline != nil && suggestions.DeadlineSoon(*item.Deadline, today):
 			soon = append(soon, item)
+		case !since.Valid || s.CreatedAt.After(since.V):
+			fresh = append(fresh, item)
 		}
 	}
 	slices.SortStableFunc(soon, func(a, b SuggestionItem) int { return a.Deadline.Compare(*b.Deadline) })
 	return fresh, soon, nil
 }
 
-// BuildDigest is build_digest at the moment now.
-func BuildDigest(ctx context.Context, tx *q.Queries, now time.Time, zone *time.Location) (digest Digest, err error) {
+// BuildDigest is build_digest at the moment now, for someone who got their last reminder at last (not valid: the time
+// of the last one to everybody counts).
+func BuildDigest(ctx context.Context, tx *q.Queries, now time.Time, zone *time.Location, last stored.NullTime) (digest Digest, err error) {
 	settings, err := db.Settings(ctx, tx)
 	if err != nil {
 		return digest, err
@@ -95,14 +97,17 @@ func BuildDigest(ctx context.Context, tx *q.Queries, now time.Time, zone *time.L
 		if !status.IsDue(status.Derive(line), quiet, line, int(settings.FollowupDays), now) {
 			continue
 		}
-		last, _ := status.Latest(line)
-		digest.Due = append(digest.Due, DueItem{a.ID, a.Company, a.Position, status.DaysSince(last.OccurredAt, now)})
+		latest, _ := status.Latest(line)
+		digest.Due = append(digest.Due, DueItem{a.ID, a.Company, a.Position, status.DaysSince(latest.OccurredAt, now)})
 	}
 	slices.SortStableFunc(digest.Due, func(a, b DueItem) int { return cmp.Compare(b.Days, a.Days) })
 	if digest.InboxCount, err = tx.CountInboxEmails(ctx); err != nil {
 		return digest, err
 	}
-	since := sql.Null[time.Time]{V: settings.LastReminderSentAt.V.Time, Valid: settings.LastReminderSentAt.Valid}
+	if !last.Valid {
+		last = settings.LastReminderSentAt
+	}
+	since := sql.Null[time.Time]{V: last.V.Time, Valid: last.Valid}
 	digest.NewSuggestions, digest.DeadlineSoon, err = suggestionLists(ctx, tx, since, today)
 	return digest, err
 }
@@ -112,7 +117,7 @@ func Recipients(ctx context.Context, tx *q.Queries) ([]string, error) {
 	rows, err := tx.ReminderRecipients(ctx)
 	out := make([]string, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, row.String)
+		out = append(out, row.Email.String)
 	}
 	return out, err
 }
