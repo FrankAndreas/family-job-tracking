@@ -326,6 +326,12 @@ func (p *Part) get(name string) (string, bool) {
 	return "", false
 }
 
+// Raw is a header's first value as it stands, unfolded but not decoded; "" for none.
+func (p *Part) Raw(name string) string {
+	value, _ := p.get(name)
+	return value
+}
+
 // look counts what is about to be read of a header.
 func (p *Part) look(value string) {
 	p.budget.headerBytes -= len(value)

@@ -88,13 +88,13 @@ deliver it; `vorschlag` can never be an application's tag (tags use an alphabet 
 
 In `inbound.process`, before the tag lookup: if a recipient's tag is `vorschlag`
 
-- and the sender is a user's address: every `http(s)` URL in the text body, and every `href` of the
+- and the sender is a user's address that Cloudflare confirmed (DMARC, since 2026-12-31): every `http(s)` URL in the text body, and every `href` of the
   HTML part (shared links often come as HTML only), becomes a suggestion
   (`source = mail`, `created_by` = that user), in order, at most 10, skipping duplicates (existing
   `url_key`s and repeats within the mail). With exactly one new link, the mail's subject (without
   `Fwd:`/`WG:`/`Fw:` prefixes) becomes the `position`. The mail itself is not stored. Response
   status `suggestions` with the created ids.
-- otherwise (unknown sender, or no link): the mail is processed as an untagged mail, so it lands in
+- otherwise (unknown or unconfirmed sender, or no link): the mail is processed as an untagged mail, so it lands in
   the Posteingang and nothing is lost.
 
 No page is fetched for e-mailed links.

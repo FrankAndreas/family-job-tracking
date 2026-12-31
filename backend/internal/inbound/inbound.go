@@ -130,8 +130,8 @@ func setInbound(ctx context.Context, tx *q.Queries, now time.Time, parseError sq
 // Process stores an incoming e-mail in its application's timeline, otherwise in the inbox.
 //
 // The application is the one of the +tag, or for an untagged e-mail the only active one its sender's domain fits. A
-// mail from a user to the +vorschlag address turns its links into suggestions instead. A mail whose Message-ID was
-// stored before is a duplicate (the worker delivered it twice).
+// mail from a user to the +vorschlag address turns its links into suggestions instead, if the sender isn't forged. A
+// mail whose Message-ID was stored before is a duplicate (the worker delivered it twice).
 //
 // On an error nothing of the mail is kept, and the worker's own rules apply.
 func (s *Service) Process(ctx context.Context, raw []byte, envelopeTo string) (result Result, err error) {
@@ -289,14 +289,18 @@ func look(ctx context.Context, tx *q.Queries, in incoming, now time.Time) (resul
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return result, p, err
 		}
-		if err == nil {
+		switch {
+		case err == nil && !mail.SenderProved:
+			// Kept with its .eml, whose first Authentication-Results says why
+			slog.Warn("A suggestion mail names a user, but Cloudflare did not confirm the sender: it goes to the inbox")
+		case err == nil:
 			ids, err := suggestions.CreateFromMail(ctx, tx, sender.ID, in.links, text(mail.Subject), now)
 			if err != nil {
 				return result, p, err
 			}
 			return Result{Status: Suggested, SuggestionIDs: ids}, p, setInbound(ctx, tx, now, sql.NullString{})
 		}
-		// From someone else: keep it like any untagged mail
+		// From someone else, or forged: keep it like any untagged mail
 	}
 
 	// A reply one of us forwarded: file it under the company that wrote it

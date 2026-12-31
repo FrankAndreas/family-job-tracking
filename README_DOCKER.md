@@ -117,7 +117,10 @@ addresses). Everything else lands in the **Posteingang**, with a suggestion wher
 
 Links mailed to `bewerbungen+vorschlag@<domain>` from a user's saved address become suggestions on
 the page **Vorschläge** (one per link, at most 10 per mail). This needs no extra Email Routing rule.
-From any other sender, or without a link, the mail lands in the Posteingang.
+From any other sender, or without a link, the mail lands in the Posteingang. So does a mail whose sender
+Cloudflare could not confirm, because anyone can write a family member's address into `From`: the first
+`Authentication-Results` header of its `.eml` must come from `mx.cloudflare.net` and say `dmarc=pass` (or
+`dmarc=none`, with SPF or DKIM passed for the sender's own domain).
 
 `bewerbungen` is only the mailbox name in front of the `@`; mail is received on your main domain.
 Check first that the domain doesn't already receive mail elsewhere:
