@@ -68,6 +68,3 @@ SELECT * FROM emails WHERE application_id = ? ORDER BY id;
 
 -- name: CountInboxEmails :one
 SELECT count(*) FROM emails WHERE application_id IS NULL AND dismissed = 0;
-
--- name: CountOpenSuggestions :one
-SELECT count(*) FROM suggestions WHERE status = 'open';

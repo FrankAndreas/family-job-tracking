@@ -223,17 +223,6 @@ func (q *Queries) CountInboxEmails(ctx context.Context) (int64, error) {
 	return count, err
 }
 
-const countOpenSuggestions = `-- name: CountOpenSuggestions :one
-SELECT count(*) FROM suggestions WHERE status = 'open'
-`
-
-func (q *Queries) CountOpenSuggestions(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countOpenSuggestions)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const deleteApplication = `-- name: DeleteApplication :exec
 DELETE FROM applications WHERE id = ?
 `

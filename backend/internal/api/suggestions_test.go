@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frankandreas/family-job-tracking/backend/internal/api"
 	"github.com/frankandreas/family-job-tracking/backend/internal/apitest"
@@ -234,6 +235,22 @@ func TestDashboardCountsOpenSuggestions(t *testing.T) {
 	me.Post(suggestionPath(declined)+"/decline", map[string]any{}).Want(200)
 	if got := me.Get("/api/dashboard").Want(200).JSON()["suggestion_count"]; got != float64(1) {
 		t.Errorf("%v", got)
+	}
+}
+
+// Of the open ones, those whose deadline is today or within the next seven days, as in the reminder.
+func TestDashboardCountsDeadlinesSoon(t *testing.T) {
+	w := apitest.New(t, func(d *api.Deps) {
+		d.Now = func() time.Time { return time.Date(2026, 10, 15, 22, 30, 0, 0, time.UTC) } // the 16th at home
+	})
+	me := w.Client(w.Login(admin))
+	for i, deadline := range []any{nil, "2026-10-15", "2026-10-16", "2026-10-23", "2026-10-24"} {
+		postSuggestion(me, fmt.Sprintf("https://jobs.ch/%d", i), map[string]any{"deadline": deadline})
+	}
+	declined := postSuggestion(me, "https://jobs.ch/declined", map[string]any{"deadline": "2026-10-20"})
+	me.Post(suggestionPath(declined)+"/decline", map[string]any{}).Want(200)
+	if got := me.Get("/api/dashboard").Want(200).JSON(); got["suggestion_count"] != 5.0 || got["deadline_soon_count"] != 2.0 {
+		t.Errorf("%v of %v", got["deadline_soon_count"], got["suggestion_count"])
 	}
 }
 

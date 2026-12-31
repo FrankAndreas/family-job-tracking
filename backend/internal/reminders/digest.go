@@ -48,9 +48,6 @@ func (d Digest) Empty() bool {
 	return len(d.Due) == 0 && d.InboxCount == 0 && len(d.NewSuggestions) == 0 && len(d.DeadlineSoon) == 0
 }
 
-// soonDays is how near a deadline is worth another line.
-const soonDays = 7
-
 // suggestionLists are the open suggestions made since the last reminder, and older ones whose deadline is near.
 func suggestionLists(ctx context.Context, tx *q.Queries, since sql.Null[time.Time], today time.Time) (fresh, soon []SuggestionItem, err error) {
 	open, err := tx.OpenSuggestions(ctx)
@@ -65,7 +62,7 @@ func suggestionLists(ctx context.Context, tx *q.Queries, since sql.Null[time.Tim
 		switch {
 		case !since.Valid || s.CreatedAt.After(since.V):
 			fresh = append(fresh, item)
-		case item.Deadline != nil && !item.Deadline.Before(today) && !item.Deadline.After(today.AddDate(0, 0, soonDays)):
+		case item.Deadline != nil && suggestions.DeadlineSoon(*item.Deadline, today):
 			soon = append(soon, item)
 		}
 	}
