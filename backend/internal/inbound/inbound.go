@@ -47,7 +47,7 @@ type Result struct {
 	// Of a stored mail
 	EmailID       int64
 	ApplicationID *int64
-	// Of a suggestion mail
+	// Of a suggestion mail, also one that is stored
 	SuggestionIDs []int64
 }
 
@@ -130,8 +130,9 @@ func setInbound(ctx context.Context, tx *q.Queries, now time.Time, parseError sq
 // Process stores an incoming e-mail in its application's timeline, otherwise in the inbox.
 //
 // The application is the one of the +tag, or for an untagged e-mail the only active one its sender's domain fits. A
-// mail from a user to the +vorschlag address turns its links into suggestions instead, if the sender isn't forged. A
-// mail whose Message-ID was stored before is a duplicate (the worker delivered it twice).
+// mail from a user to the +vorschlag address turns its links into suggestions, if the sender isn't forged; it is stored
+// only if it is to an application's address, too. A mail whose Message-ID was stored before is a duplicate (the worker
+// delivered it twice).
 //
 // On an error nothing of the mail is kept, and the worker's own rules apply.
 func (s *Service) Process(ctx context.Context, raw []byte, envelopeTo string) (result Result, err error) {
@@ -174,6 +175,8 @@ type incoming struct {
 type plan struct {
 	sender    string
 	eventType string
+	// The user whose links become suggestions as well, 0 for none
+	suggests int64
 	// nil for the inbox
 	application *q.Application
 }
@@ -253,6 +256,11 @@ func (s *Service) attempt(ctx context.Context, in incoming, now time.Time) (resu
 			}
 		}
 		result = Result{Status: Stored, EmailID: id}
+		if p.suggests != 0 {
+			if result.SuggestionIDs, err = suggestions.CreateFromMail(ctx, tx, p.suggests, in.links, text(in.mail.Subject), now); err != nil {
+				return err
+			}
+		}
 		if p.application != nil {
 			result.ApplicationID = &p.application.ID
 			err := addMailEvent(ctx, tx, mailEvent{
@@ -280,8 +288,17 @@ func look(ctx context.Context, tx *q.Queries, in incoming, now time.Time) (resul
 	if err != nil {
 		return result, p, err
 	}
-	if known > 0 {
-		return Result{Status: Duplicate}, p, setInbound(ctx, tx, now, sql.NullString{})
+	applications, err := tx.AllApplications(ctx)
+	if err != nil {
+		return result, p, err
+	}
+	tags := map[string]int{}
+	for i, a := range applications {
+		tags[a.MailTag] = i
+	}
+	tag, tagged := mailparse.FindTag(mail.Recipients, func(tag string) bool { _, ok := tags[tag]; return ok })
+	if tagged {
+		p.application = &applications[tags[tag]]
 	}
 	if in.toSuggestions && len(in.links) > 0 {
 		// Only people the family hub lists send suggestions in
@@ -293,14 +310,22 @@ func look(ctx context.Context, tx *q.Queries, in incoming, now time.Time) (resul
 		case err == nil && !mail.SenderProved:
 			// Kept with its .eml, whose first Authentication-Results says why
 			slog.Warn("A suggestion mail names a user, but Cloudflare did not confirm the sender: it goes to the inbox")
+		case err == nil && tagged && known == 0:
+			// Also to an application: saved together with the mail
+			p.suggests = sender.ID
 		case err == nil:
+			// Also when the mail is stored: it is delivered once for each address, this one perhaps last. Links known
+			// already make no second suggestion
 			ids, err := suggestions.CreateFromMail(ctx, tx, sender.ID, in.links, text(mail.Subject), now)
 			if err != nil {
 				return result, p, err
 			}
 			return Result{Status: Suggested, SuggestionIDs: ids}, p, setInbound(ctx, tx, now, sql.NullString{})
 		}
-		// From someone else, or forged: keep it like any untagged mail
+		// From someone else, or forged: keep it like any other mail
+	}
+	if known > 0 {
+		return Result{Status: Duplicate}, p, setInbound(ctx, tx, now, sql.NullString{})
 	}
 
 	// A reply one of us forwarded: file it under the company that wrote it
@@ -316,16 +341,7 @@ func look(ctx context.Context, tx *q.Queries, in incoming, now time.Time) (resul
 		p.eventType = "reply_received"
 	}
 
-	applications, err := tx.AllApplications(ctx)
-	if err != nil {
-		return result, p, err
-	}
-	tags := map[string]int{}
-	for i, a := range applications {
-		tags[a.MailTag] = i
-	}
-	if tag, ok := mailparse.FindTag(mail.Recipients, func(tag string) bool { _, ok := tags[tag]; return ok }); ok {
-		p.application = &applications[tags[tag]]
+	if tagged {
 		return result, p, nil
 	}
 	// A user's own mail (e.g. forwarded) never matches by its domain

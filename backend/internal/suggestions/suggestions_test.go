@@ -106,6 +106,45 @@ func TestExtractLinks(t *testing.T) {
 	}
 }
 
+// Brackets and apostrophes can be part of a link; those around it aren't.
+func TestExtractLinksWithBrackets(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://jobs.ch/Koch_(EFZ)":                "https://jobs.ch/Koch_(EFZ)",
+		"(siehe https://jobs.ch/Koch_(EFZ)).":       "https://jobs.ch/Koch_(EFZ)",
+		"(https://jobs.ch/a)":                       "https://jobs.ch/a",
+		"[Stelle](https://jobs.ch/a), gut":          "https://jobs.ch/a",
+		"https://jobs.ch/a(siehe unten)":            "https://jobs.ch/a",
+		"https://jobs.ch/a?t=L'Oréal&id=3":          "https://jobs.ch/a?t=L'Oréal&id=3",
+		"'https://jobs.ch/a', und":                  "https://jobs.ch/a",
+		"<a href='https://jobs.ch/a'>":              "https://jobs.ch/a",
+		"https://jobs.ch/f?x=(a)(b)&y=1) mehr Text": "https://jobs.ch/f?x=(a)(b)&y=1",
+	} {
+		if got := suggestions.ExtractLinks(in); !slices.Equal(got, []string{want}) {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestExtractLinksSideBySide(t *testing.T) {
+	both := []string{"https://jobs.ch/a", "https://jobs.ch/b"}
+	for in, want := range map[string][]string{
+		"(https://jobs.ch/a)(https://jobs.ch/b)":  both,
+		"'https://jobs.ch/a','https://jobs.ch/b'": both,
+		"https://jobs.ch/a(https://jobs.ch/b":     both,
+		"https://) und https://' und https://...": {},
+	} {
+		if got := suggestions.ExtractLinks(in); !slices.Equal(got, want) {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	// Anyone can send a mail: a hostile one takes no time
+	begin := time.Now()
+	suggestions.ExtractLinks(strings.Repeat("https://(", 1<<20))
+	if took := time.Since(begin); took > 2*time.Second {
+		t.Errorf("took %v", took)
+	}
+}
+
 func TestCleanSubject(t *testing.T) {
 	for in, want := range map[string]string{
 		"Fwd: Lehrstelle Informatiker": "Lehrstelle Informatiker", "WG: Fw: FWD:  Koch": "Koch", "Koch": "Koch",

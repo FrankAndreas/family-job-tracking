@@ -17,9 +17,9 @@ const InboundSecret = "s3cret"
 // WithInbound configures incoming mails.
 func WithInbound(deps *api.Deps) { deps.Settings.InboundSecret = InboundSecret }
 
-// BrokenMail declares a charset nobody knows, so reading its body fails.
-const BrokenMail = "From: hr@migros.ch\r\nSubject: kaputt\r\nMessage-ID: <broken@migros.ch>\r\n" +
-	"Content-Type: text/plain; charset=x-unbekannt\r\nContent-Transfer-Encoding: base64\r\n\r\nSGFsbG8=\r\n"
+// BrokenMail has a line break in its sender's name, which can't be read.
+const BrokenMail = "From: =?utf-8?q?Frau=0AMeier?= <hr@migros.ch>\r\nSubject: kaputt\r\nMessage-ID: <broken@migros.ch>\r\n" +
+	"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGFsbG8=\r\n"
 
 // Proved is what Cloudflare writes above a mail whose sender isn't forged.
 const Proved = "mx.cloudflare.net; dkim=pass; dmarc=pass; spf=pass"

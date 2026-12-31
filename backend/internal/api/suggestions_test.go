@@ -386,6 +386,43 @@ func TestBccToTheSuggestionAddressCounts(t *testing.T) {
 	wantStatus(t, w.PostMail(raw, suggestionAddress), "suggestions")
 }
 
+// A mail to the suggestions and to an application is both, also when it is delivered once for each address.
+func TestMailToTheSuggestionsAndAnApplication(t *testing.T) {
+	const link = "Schau https://yousty.ch/a"
+	for name, c := range map[string]struct {
+		to        func(application string) string
+		envelopes func(application string) []string
+	}{
+		"both in To":            {func(a string) string { return suggestionAddress + ", " + a }, func(a string) []string { return []string{suggestionAddress, a} }},
+		"suggestions in BCC":    {func(a string) string { return a }, func(a string) []string { return []string{suggestionAddress, a} }},
+		"suggestions BCC later": {func(a string) string { return a }, func(a string) []string { return []string{a, suggestionAddress} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, me := papa(t)
+			app := me.Post("/api/applications", map[string]any{"company": "Migros"}).Want(201).JSON()
+			address := fmt.Sprintf("bewerbungen+%v@example.ch", app["mail_tag"])
+			raw := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: c.to(address), Auth: apitest.Proved, Body: link})
+			for _, envelope := range c.envelopes(address) {
+				w.PostMail(raw, envelope).Want(200)
+			}
+			wantRows(t, w, "suggestions WHERE url = 'https://yousty.ch/a'", 1)
+			wantRows(t, w, fmt.Sprintf("emails WHERE application_id = %v", app["id"]), 1)
+			wantRows(t, w, "events", 1)
+		})
+	}
+}
+
+// Nothing is half done: without the mail there is no suggestion either.
+func TestNoSuggestionWhenTheMailOfBothCannotBeStored(t *testing.T) {
+	w, me := papa(t)
+	app := me.Post("/api/applications", map[string]any{"company": "Migros"}).Want(201).JSON()
+	failOn(w, "INSERT", "emails")
+	raw := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", Auth: apitest.Proved, Body: "https://yousty.ch/a",
+		To: fmt.Sprintf("%s, bewerbungen+%v@example.ch", suggestionAddress, app["mail_tag"])})
+	w.PostMail(raw, "").Want(500)
+	wantRows(t, w, "suggestions", 0)
+}
+
 func TestOtherSuggestionMailsLandInTheInbox(t *testing.T) {
 	for _, c := range [][2]string{{"fremd@spam.example", "https://yousty.ch/a"}, {"papa@example.ch", "Keine Links hier"}} {
 		w, _ := papa(t)
