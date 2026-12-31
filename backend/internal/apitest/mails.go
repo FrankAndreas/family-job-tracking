@@ -21,9 +21,14 @@ func WithInbound(deps *api.Deps) { deps.Settings.InboundSecret = InboundSecret }
 const BrokenMail = "From: hr@migros.ch\r\nSubject: kaputt\r\nMessage-ID: <broken@migros.ch>\r\n" +
 	"Content-Type: text/plain; charset=x-unbekannt\r\nContent-Transfer-Encoding: base64\r\n\r\nSGFsbG8=\r\n"
 
+// Proved is what Cloudflare writes above a mail whose sender isn't forged.
+const Proved = "mx.cloudflare.net; dkim=pass; dmarc=pass; spf=pass"
+
 // Mail is what build_mail takes. A field left empty has Python's default; a Date or MessageID of "-" is none.
 type Mail struct {
 	Subject, Sender, To, Cc, Body, HTML, MessageID, Date string
+	// Auth is Cloudflare's Authentication-Results, the first header; "" for none
+	Auth string
 	// NoBody sends HTML (which may be empty) as the only part
 	NoBody      bool
 	Attachments []File
@@ -76,6 +81,7 @@ func BuildMail(m Mail) []byte {
 			out.WriteString(name + ": " + value + "\n")
 		}
 	}
+	header("Authentication-Results", m.Auth)
 	header("From", m.Sender)
 	header("To", m.To)
 	header("Cc", m.Cc)

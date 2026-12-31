@@ -35,6 +35,8 @@ type Mail struct {
 	Attachments []Attachment
 	// HTMLLinks are the hrefs of the HTML part, for suggestion mails
 	HTMLLinks []string
+	// SenderProved: Cloudflare confirmed that the mail comes from From's domain; anyone can write a From address
+	SenderProved bool
 }
 
 // FallbackMessageID is a stable id for mails without Message-ID, so a second delivery is still recognised.
@@ -103,6 +105,7 @@ func Parse(raw []byte, envelopeTo string, zone *time.Location) (parsed *Mail, er
 	if from, ok := msg.AddressText("From"); ok {
 		out.From = pytext.Lower(mail.ParseAddr(from))
 	}
+	out.SenderProved = senderProved(msg.Raw("Authentication-Results"), out.From)
 	subject, _ := msg.Text("Subject")
 	out.Subject = strings.Join(strings.FieldsFunc(subject, pytext.IsSpace), " ")
 	out.Body = body(msg)

@@ -901,7 +901,7 @@ func TestSuggestionLinksOnlyFromActivePeople(t *testing.T) {
 	w.RemoveFromHub("Sohn")
 	w.Client(headers).Get("/api/users").Want(200)
 	raw := apitest.BuildMail(apitest.Mail{Sender: "Sohn <sohn@example.ch>", To: "bewerbungen+vorschlag@example.ch",
-		Body: "https://www.yousty.ch/x"})
+		Auth: apitest.Proved, Body: "https://www.yousty.ch/x"})
 	if answer := w.PostMail(raw, "").Want(200).JSON(); answer["status"] == "suggestions" {
 		t.Errorf("%v", answer)
 	}

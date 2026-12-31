@@ -329,7 +329,7 @@ func papa(t *testing.T) (*apitest.World, *apitest.Client) {
 
 func TestMailFromAUserCreatesSuggestions(t *testing.T) {
 	w, _ := papa(t)
-	raw := apitest.BuildMail(apitest.Mail{Sender: "Papa <papa@example.ch>", To: suggestionAddress,
+	raw := apitest.BuildMail(apitest.Mail{Sender: "Papa <papa@example.ch>", To: suggestionAddress, Auth: apitest.Proved,
 		Subject: "Fwd: Lehrstelle Informatiker EFZ", Body: "Schau mal https://www.yousty.ch/x?utm_source=share"})
 	wantStatus(t, w.PostMail(raw, ""), "suggestions")
 	wantRows(t, w, "suggestions", 1)
@@ -352,7 +352,7 @@ func TestMailWithSeveralLinksAndDuplicates(t *testing.T) {
 	for i := range 12 {
 		links = append(links, fmt.Sprintf("https://yousty.ch/%d", i))
 	}
-	raw := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: suggestionAddress, Subject: "Ideen",
+	raw := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: suggestionAddress, Auth: apitest.Proved, Subject: "Ideen",
 		Body: "https://jobs.ch/1/ " + strings.Join(links, " ")})
 	answer := w.PostMail(raw, "").Want(200).JSON()
 	if ids := answer["suggestion_ids"].([]any); len(ids) != 9 { // 10 links read, the first is a duplicate
@@ -362,7 +362,7 @@ func TestMailWithSeveralLinksAndDuplicates(t *testing.T) {
 	wantRows(t, w, "suggestions WHERE source = 'mail' AND position = ''", 9)
 	wantRows(t, w, "suggestions WHERE source = 'mail'", 9)
 	// Every link known already: still a suggestion mail, with none new
-	again := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: suggestionAddress, MessageID: "<2@x>",
+	again := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: suggestionAddress, Auth: apitest.Proved, MessageID: "<2@x>",
 		Body: "https://jobs.ch/1"})
 	got := wantStatus(t, w.PostMail(again, ""), "suggestions")
 	if ids, ok := got["suggestion_ids"].([]any); !ok || len(ids) != 0 {
@@ -372,7 +372,7 @@ func TestMailWithSeveralLinksAndDuplicates(t *testing.T) {
 
 func TestHtmlOnlyMailUsesTheLinksBehindTheText(t *testing.T) {
 	w, _ := papa(t)
-	raw := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: suggestionAddress, NoBody: true,
+	raw := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: suggestionAddress, Auth: apitest.Proved, NoBody: true,
 		HTML: `<p><a href="https://www.yousty.ch/lehrstelle/42">Lehrstelle ansehen</a></p>`})
 	wantStatus(t, w.PostMail(raw, ""), "suggestions")
 	if got := text(t, w, "SELECT url FROM suggestions"); got != "https://www.yousty.ch/lehrstelle/42" {
@@ -382,19 +382,30 @@ func TestHtmlOnlyMailUsesTheLinksBehindTheText(t *testing.T) {
 
 func TestBccToTheSuggestionAddressCounts(t *testing.T) {
 	w, _ := papa(t)
-	raw := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: "sohn@example.ch", Body: "https://yousty.ch/a"})
+	raw := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: "sohn@example.ch", Auth: apitest.Proved, Body: "https://yousty.ch/a"})
 	wantStatus(t, w.PostMail(raw, suggestionAddress), "suggestions")
 }
 
 func TestOtherSuggestionMailsLandInTheInbox(t *testing.T) {
 	for _, c := range [][2]string{{"fremd@spam.example", "https://yousty.ch/a"}, {"papa@example.ch", "Keine Links hier"}} {
 		w, _ := papa(t)
-		raw := apitest.BuildMail(apitest.Mail{Sender: c[0], To: suggestionAddress, Body: c[1]})
+		raw := apitest.BuildMail(apitest.Mail{Sender: c[0], To: suggestionAddress, Auth: apitest.Proved, Body: c[1]})
 		if answer := wantStatus(t, w.PostMail(raw, ""), "stored"); answer["application_id"] != nil {
 			t.Errorf("%v", answer)
 		}
 		wantRows(t, w, "suggestions", 0)
 		wantRows(t, w, "emails", 1)
+	}
+}
+
+func TestForgedSenderCreatesNoSuggestion(t *testing.T) {
+	for _, auth := range []string{"", "mx.cloudflare.net; dkim=pass header.d=evil.example; dmarc=fail header.from=example.ch"} {
+		w, _ := papa(t)
+		raw := apitest.BuildMail(apitest.Mail{Sender: "Papa <papa@example.ch>", To: suggestionAddress, Auth: auth,
+			Body: "https://yousty.ch/a"})
+		wantStatus(t, w.PostMail(raw, ""), "stored")
+		wantRows(t, w, "suggestions", 0)
+		wantRows(t, w, "emails WHERE application_id IS NULL", 1)
 	}
 }
 
