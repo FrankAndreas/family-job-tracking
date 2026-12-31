@@ -274,6 +274,8 @@ case "$fault:$called" in
     damaged-backup:*" exec "*"backup -"*)
         (real "$@") | python3 -I -c 'import sys; d = bytearray(sys.stdin.buffer.read()); d[8192:12288] = b"\xff" * 4096; sys.stdout.buffer.write(d)'
         exit 0 ;;
+    # The log can't be read, as with a log driver that only sends it away
+    log-unreadable:"docker logs --since "*) echo "made to fail" >&2; exit 1 ;;
     restore-fails:*" compose run "*"exec family-jobs restore -"*) cat >/dev/null; echo "made to fail" >&2; exit 1 ;;
     # Someone books with a file after the first backup
     late-write:"docker stop "*) "$tmp/late-write" >&2 ;;
@@ -1022,6 +1024,42 @@ used_then_restart_fails() { # in the run itself: the family gets to use the new 
         fi
         nothing_left
     done
+}
+
+log_cannot_be_read() { # whether something was entered is not known then: nothing is restored, also not the next night
+    start python backend
+    publish go-rename backend-go
+    name_image backend-go
+    update log-unreadable
+    same "exit code" "$code" 1
+    says "NOTHING IS RESTORED"
+    says "the frontend's log couldn't be read"
+    backend_is go-rename
+    same "the database stays as the new version left it" "$(people_stored)" "Kaputt"
+    is_open STARTED
+    update
+    same "the next night: exit code" "$code" 1
+    says "NOTHING IS RESTORED"
+    says "the frontend's log couldn't be read"
+    same "the next night: people" "$(people_stored)" "Kaputt"
+    is_open STARTED
+}
+
+replaced_with_its_journal() { # README_DOCKER.md, "Putting a copy back": after a crash the journal is part of the database
+    local kept
+    start go backend
+    update "" --force
+    "$tmp/add-person" Later
+    docker stop "$project-backend" >/dev/null
+    echo "the journal" > "$app/data/jobs.db-journal"
+    echo "the log" > "$app/data/jobs.db-wal"
+    put_a_copy_back "db-backups/$(basename "$(find "$app/db-backups" -maxdepth 1 -name 'jobs-*.gz' | sort | tail -n 1)")"
+    kept=$(find "$app/db-backups" -maxdepth 1 -name 'replaced-*.db')
+    same "the journal is kept beside the copy" "$(cat "$kept-journal")" "the journal"
+    same "the log, too" "$(cat "$kept-wal")" "the log"
+    same "people" "$(people)" "Annika"
+    rm -f "$kept-journal" "$kept-wal"
+    same "people in what was replaced" "$(people_stored "$kept")" "Annika Later"
 }
 
 odd_file_names() { # a name with a line break would stop every undo half way: nothing is begun then
@@ -2440,7 +2478,7 @@ all="help_text wanted_images healthcheck python_to_go go_renamed_to_backend hot_
     missing_after_a_healthy_update docker_goes_away started_by_hand same_second_copies nas_folder_in_the_copy
     compose_file_with_a_mistake_after_a_cut busybox_as_root links_in_the_files_folder the_files_folder_is_a_link
     frontend_breaks_after_a_cut old_used_after_a_cut up_fails_after_a_cut used_then_backend_broke
-    used_then_restart_fails odd_file_names backend_ends_during_the_backup cut_off_once"
+    used_then_restart_fails log_cannot_be_read replaced_with_its_journal odd_file_names backend_ends_during_the_backup cut_off_once"
 # shellcheck disable=SC2046  # names, split on purpose
 [ $# -gt 0 ] || set -- $(tr -s ' \n' '\n' <<<"$all" | awk -v part="${PART:-1/1}" 'BEGIN { split(part, p, "/") } NR % p[2] == p[1] % p[2]')
 for name in "$@"; do

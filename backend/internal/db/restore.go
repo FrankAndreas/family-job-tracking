@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/mattn/go-sqlite3"
@@ -19,12 +20,16 @@ import (
 
 // Restore puts a backup back into the database of url: the file src, or what in has when src is "-". The backup is
 // checked as a whole first, then copied in one transaction (SQLite's online-backup API) into the database's own file,
-// which so keeps its owner. A database too damaged for that is kept as a copy beside it and replaced. After an error the
+// which so keeps its owner. A database too damaged for that is kept as a copy beside it and replaced by a new file. After an error the
 // database is as it was. The server should be stopped.
 func Restore(url, src string, in io.Reader) error {
 	path, err := fileOf(url)
 	if err != nil {
 		return fmt.Errorf("restore: %w", err)
+	}
+	// SQLite has the journal beside the file itself, not beside a link to it
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
 	}
 	if src != "-" {
 		f, err := os.Open(src)
@@ -54,7 +59,7 @@ func Restore(url, src string, in io.Reader) error {
 	err = copyInto(url, copyPath)
 	if isDamage(err) {
 		// The backup was read as a whole above: the damage is the database's
-		err = replaceDamaged(url, path, copyPath, aside)
+		err = replaceDamaged(path, copyPath, aside)
 	}
 	if err != nil {
 		return fmt.Errorf("restore: %w", err)
@@ -167,11 +172,12 @@ func isDamage(err error) bool {
 	return code == sqlite3.ErrCorrupt || code == sqlite3.ErrNotADB
 }
 
-// replaceDamaged empties the database's file at path, which SQLite can't read, and restores the backup into it. A copy of
-// the damaged file stays beside it, with its journal and log, which a repair may need: their copies are beside the name
-// aside. All go back if the restore fails.
-func replaceDamaged(url, path, backup, aside string) error {
-	// Opened for writing first: without the permission nothing is touched
+// replaceDamaged puts the backup in the place of the database at path, which SQLite can't read. The new file is written
+// beside it and takes its name when it is whole and on the disk, so a power cut leaves the one or the other. A copy of
+// the damaged file stays, with its journal and log, which a repair may need: their copies are beside the name aside.
+// After an error the database is as it was.
+func replaceDamaged(path, backup, aside string) error {
+	// Opened for writing: without the permission nothing is touched
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
@@ -183,16 +189,67 @@ func replaceDamaged(url, path, backup, aside string) error {
 		return fmt.Errorf("keeping a copy of the damaged database: %w", err)
 	}
 	slog.Warn("The database is damaged and gets replaced; a copy is kept", "copy", kept)
-	// They belong to the damaged content: SQLite would apply them to the new one
-	if err := removeCompanions(path); err != nil {
+	fresh := path + ".restoring"
+	err = writeLike(f, fresh, backup)
+	if err == nil {
+		// The journal and the log belong to the damaged content: SQLite would apply them to the new one. So they are gone
+		// for good before the new one is there
+		err = removeCompanions(path)
+		syncFolder(path)
+	}
+	if err == nil {
+		err = os.Rename(fresh, path)
+	}
+	if err != nil {
+		// SQLite may have removed them already when it was asked first
+		return errors.Join(err, removeIfThere(fresh), removeCompanions(path), copyCompanions(path, kept))
+	}
+	syncFolder(path)
+	return nil
+}
+
+// writeLike writes the content of the file src to the new file at path, with the rights and the owner of old.
+func writeLike(old *os.File, path, src string) error {
+	// Left by a restore that was cut off
+	if err := removeIfThere(path); err != nil {
 		return err
 	}
-	if err := f.Truncate(0); err != nil {
+	from, err := os.Open(src)
+	if err != nil {
 		return err
 	}
-	if err := copyInto(url, backup); err != nil {
-		// An empty file would start as a new database
-		return errors.Join(err, putBack(f, path, kept))
+	defer from.Close()
+	if err := save(path, from); err != nil {
+		return err
+	}
+	info, err := old.Stat()
+	if err != nil {
+		return err
+	}
+	if owner, ok := info.Sys().(*syscall.Stat_t); ok {
+		// Only root may give a file away. Otherwise it belongs to this user, who runs the server, too
+		if err := os.Chown(path, int(owner.Uid), int(owner.Gid)); err != nil {
+			slog.Warn("The restored database has another owner than before", "error", err)
+		}
+	}
+	return os.Chmod(path, info.Mode().Perm())
+}
+
+// syncFolder has the names in the folder of the file at path on the disk, as they are now. Where that can't be done the
+// restore goes on: only a power cut in this moment would matter.
+func syncFolder(path string) {
+	folder, err := os.Open(filepath.Dir(path))
+	if err == nil {
+		err = errors.Join(folder.Sync(), folder.Close())
+	}
+	if err != nil {
+		slog.Warn("The folder can't be synced", "error", err)
+	}
+}
+
+func removeIfThere(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return nil
 }
@@ -200,7 +257,7 @@ func replaceDamaged(url, path, backup, aside string) error {
 // removeCompanions removes the files SQLite keeps beside the database at path.
 func removeCompanions(path string) error {
 	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
-		if err := os.Remove(path + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeIfThere(path + suffix); err != nil {
 			return err
 		}
 	}
@@ -223,31 +280,4 @@ func copyCompanions(dest, src string) error {
 		}
 	}
 	return nil
-}
-
-// putBack makes the database at path, which f has open, what it was when the copy kept was made.
-func putBack(f *os.File, path, kept string) error {
-	from, err := os.Open(kept)
-	if err != nil {
-		return err
-	}
-	defer from.Close()
-	if err := f.Truncate(0); err != nil {
-		return err
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	if _, err := io.Copy(f, from); err != nil {
-		return err
-	}
-	// The caller may start the server next, and the power may fail: the content must be on the disk, not only on its way
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	// What the failed restore may have left belongs to its own content
-	if err := removeCompanions(path); err != nil {
-		return err
-	}
-	return copyCompanions(path, kept)
 }

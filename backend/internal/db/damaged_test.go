@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// An empty file would start as a new, empty database: a restore that fails midway puts the old content back.
+// A restore that fails midway leaves the damaged database, and puts its journal and log back.
 func TestAFailingReplacementPutsTheDamagedDatabaseBack(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
 	// What belongs to it comes back with it
@@ -21,7 +21,7 @@ func TestAFailingReplacementPutsTheDamagedDatabaseBack(t *testing.T) {
 	if err := copyCompanions(aside, path); err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceDamaged("sqlite:///"+path, path, filepath.Join(t.TempDir(), "gone.db"), aside); err == nil {
+	if err := replaceDamaged(path, filepath.Join(t.TempDir(), "gone.db"), aside); err == nil {
 		t.Error("no error without a backup")
 	}
 	for suffix, content := range contents {

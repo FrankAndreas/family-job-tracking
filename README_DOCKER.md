@@ -412,7 +412,8 @@ container names.)
 #### If the log says `NOTHING IS RESTORED`
 
 The update failed, but the new version may have been used since the backup, so putting that backup back could lose what
-was entered. The script notes that in its file of this update and keeps to it. Everything stays as it is, and each nightly run looks again: once the backend is healthy and the frontend
+was entered. So it is, too, when the frontend's log, which shows that, can't be read: to see whether it can, run
+`sudo docker logs --since 1h jobs-frontend`. The script notes that in its file of this update and keeps to it. Everything stays as it is, and each nightly run looks again: once the backend is healthy and the frontend
 leads to it, the run finishes by itself. **Until then no new version is pulled**, so a published fix doesn't arrive by
 waiting.
 
@@ -445,7 +446,8 @@ waiting.
 
 For a database copy (`db-backups/….sqlite.gz`: the backup `jobs-<time>`, `undone-<time>` or `before-go`) and, if there
 is one, the folder with the files of the same moment (`jobs-<time>.files`, `undone-before-<time>` or `before-go-files`).
-It **replaces** what the app has now; what is replaced is kept in `db-backups/replaced-<time>.db` and
+It **replaces** what the app has now; what is replaced is kept in `db-backups/replaced-<time>.db` (after a crash with a
+`-journal` or `-wal` beside it, which belongs to it: without that file the copy may be damaged) and
 `db-backups/replaced-files-<time>/`. For `undone-<time>.sqlite.gz`, the database as a new version left it, put only the
 database back: its files are still in `data/files`. Everything entered since that copy was made, so also since the undo,
 is then gone from the app and only in `replaced-<time>.db`.
@@ -455,8 +457,11 @@ The database (write the copy's name in the second line):
 cd /volume1/docker/family-jobs
 copy=db-backups/COPY_OF_THE_DATABASE.sqlite.gz
 sudo docker stop jobs-backend
-sudo cp -p data/jobs.db db-backups/replaced-$(date +%Y%m%d-%H%M%S).db
-sudo sh -c "cp -p data/jobs.db data/restored.db &&
+sudo sh -c "at=\$(date +%Y%m%d-%H%M%S) &&
+    for part in '' -journal -wal; do
+        [ ! -e data/jobs.db\$part ] || cp -p data/jobs.db\$part db-backups/replaced-\$at.db\$part || exit 1
+    done &&
+    cp -p data/jobs.db data/restored.db &&
     gunzip -c '$copy' > data/restored.db &&
     rm -f data/jobs.db-journal data/jobs.db-wal data/jobs.db-shm &&
     mv data/restored.db data/jobs.db"
