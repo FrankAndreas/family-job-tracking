@@ -90,7 +90,8 @@ type ApplicationIn struct {
 	Notes        textIn[unlimited] `json:"notes,omitempty" required:"false"`
 }
 
-// ApplicationPatch changes an application: fields left out or sent as null stay unchanged.
+// ApplicationPatch changes an application: fields left out or sent as null stay unchanged, but a null
+// snoozed_until ends the snooze.
 type ApplicationPatch struct {
 	Company      companyPatch         `json:"company,omitempty" required:"false"`
 	Position     textPatch[max200]    `json:"position,omitempty" required:"false"`
@@ -102,6 +103,7 @@ type ApplicationPatch struct {
 	Channel      channelPatch         `json:"channel,omitempty" required:"false"`
 	Notes        textPatch[unlimited] `json:"notes,omitempty" required:"false"`
 	Archived     flagChange           `json:"archived,omitempty" required:"false"`
+	SnoozedUntil dateChange           `json:"snoozed_until,omitempty" required:"false"`
 }
 
 func put(into *string, value *string) {
@@ -170,7 +172,7 @@ func (s *server) applicationRoutes() {
 				if err != nil {
 					return err
 				}
-				items, err = summaries(ctx, tx, settings.FollowupDays, s.now())
+				items, err = summaries(ctx, tx, settings.FollowupDays, s.now(), s.Settings.Zone)
 				return err
 			})
 			if err != nil {
@@ -213,7 +215,7 @@ func (s *server) applicationRoutes() {
 				if err != nil {
 					return err
 				}
-				out.Body, err = detail(ctx, tx, row, now)
+				out.Body, err = detail(ctx, tx, row, now, s.Settings.Zone)
 				return err
 			})
 			return out, err
@@ -227,7 +229,7 @@ func (s *server) applicationRoutes() {
 				if err != nil {
 					return err
 				}
-				out.Body, err = detail(ctx, tx, row, s.now())
+				out.Body, err = detail(ctx, tx, row, s.now(), s.Settings.Zone)
 				return err
 			})
 			return out, err
@@ -256,14 +258,18 @@ func (s *server) applicationRoutes() {
 				if body.Archived.Value != nil {
 					row.Archived = *body.Archived.Value
 				}
+				if body.SnoozedUntil.Set {
+					row.SnoozedUntil = body.SnoozedUntil.date
+				}
 				if err := tx.UpdateApplication(ctx, q.UpdateApplicationParams{
 					Company: row.Company, Position: row.Position, Location: row.Location, ContactName: row.ContactName,
 					ContactEmail: row.ContactEmail, ContactPhone: row.ContactPhone, PostingUrl: row.PostingUrl,
-					Channel: row.Channel, Notes: row.Notes, Archived: row.Archived, ID: row.ID,
+					Channel: row.Channel, Notes: row.Notes, Archived: row.Archived, SnoozedUntil: row.SnoozedUntil,
+					ID: row.ID,
 				}); err != nil {
 					return err
 				}
-				out.Body, err = detail(ctx, tx, row, s.now())
+				out.Body, err = detail(ctx, tx, row, s.now(), s.Settings.Zone)
 				return err
 			})
 			return out, err

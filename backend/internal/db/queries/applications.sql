@@ -17,7 +17,7 @@ RETURNING *;
 
 -- name: UpdateApplication :exec
 UPDATE applications SET company = ?, position = ?, location = ?, contact_name = ?, contact_email = ?,
-    contact_phone = ?, posting_url = ?, channel = ?, notes = ?, archived = ?
+    contact_phone = ?, posting_url = ?, channel = ?, notes = ?, archived = ?, snoozed_until = ?
 WHERE id = ?;
 
 -- name: DeleteApplication :exec

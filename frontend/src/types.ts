@@ -58,6 +58,7 @@ export interface ApplicationSummary {
     closed_note: string | null;
     archived: boolean;
     due: boolean;
+    snoozed_until: string | null; // YYYY-MM-DD, never due before
     last_event_type: EventType | null;
     last_event_at: string | null;
     days_since_last: number | null;

@@ -4,6 +4,7 @@ import api, { errorMessage } from '../api';
 import { useAuth } from '../AuthContext';
 import ApplicationForm from '../components/ApplicationForm';
 import EventForm from '../components/EventForm';
+import SnoozeForm from '../components/SnoozeForm';
 import StatusBadge from '../components/StatusBadge';
 import Timeline from '../components/Timeline';
 import { CHANNEL_LABELS } from '../labels';
@@ -185,6 +186,16 @@ export default function ApplicationPage() {
                     </>
                 )}
             </section>
+
+            {/* Only these are ever due */}
+            {!application.archived && (application.status === 'open' || application.status === 'in_contact') && (
+                <SnoozeForm
+                    key={application.id}
+                    applicationId={application.id}
+                    until={application.snoozed_until}
+                    onSaved={load}
+                />
+            )}
 
             <section className="space-y-4">
                 <h2 className="text-xl font-bold">Verlauf</h2>

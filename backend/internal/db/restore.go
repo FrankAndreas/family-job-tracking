@@ -88,8 +88,8 @@ func save(path string, in io.Reader) error {
 	return errors.Join(err, f.Close())
 }
 
-// check tells whether the file is a whole SQLite database of the family jobs, on today's schema. A backup of another
-// schema is refused: the Go backend does not migrate.
+// check tells whether the file is a whole SQLite database of the family jobs, on today's schema or one that only
+// lacks added columns, which the next start adds. A backup of another schema is refused.
 func check(path string) error {
 	magic := []byte("SQLite format 3\x00")
 	f, err := os.Open(path)

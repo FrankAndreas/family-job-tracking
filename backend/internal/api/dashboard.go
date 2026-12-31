@@ -57,7 +57,7 @@ func (s *server) dashboardRoutes() {
 				if err != nil {
 					return err
 				}
-				items, err := summaries(ctx, tx, settings.FollowupDays, s.now())
+				items, err := summaries(ctx, tx, settings.FollowupDays, s.now(), s.Settings.Zone)
 				if err != nil {
 					return err
 				}

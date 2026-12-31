@@ -57,7 +57,7 @@ var LeftOut = map[string]bool{"pin_hash": true, "failed_logins": true, "locked_u
 var Tables = []Table{
 	{"users", columns("id name is_admin? email wants_reminders? hub_id is_active? email_from_hub? theme created_at@")},
 	{"applications", columns("id company position location contact_name contact_email contact_phone posting_url " +
-		"channel notes mail_tag archived? created_at@ created_by")},
+		"channel notes mail_tag archived? created_at@ created_by snoozed_until")},
 	{"events", columns("id application_id occurred_at@ type note created_by email_id created_at@")},
 	{"emails", columns("id message_id from_addr to_addrs subject body_text received_at@ raw_path application_id " +
 		"parse_error dismissed? created_at@")},

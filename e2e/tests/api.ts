@@ -27,6 +27,7 @@ const SUMMARY: ApplicationSummary = {
     closed_note: null,
     archived: false,
     due: true,
+    snoozed_until: null,
     last_event_type: 'sent',
     last_event_at: '2026-10-20T09:00:00Z',
     days_since_last: 19,
@@ -52,7 +53,7 @@ const APPLICATIONS: ApplicationSummary[] = [
 
 const ATTACHMENT = { id: 5, filename: 'antwort.pdf', content_type: 'application/pdf', size: 48_000, path: 'x' };
 
-const DETAIL: ApplicationDetail = {
+export const DETAIL: ApplicationDetail = {
     ...SUMMARY,
     contact_name: 'Frau Beispiel',
     contact_email: 'lehre@muster.example',

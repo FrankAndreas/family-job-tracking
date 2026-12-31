@@ -1,6 +1,6 @@
-// Package db opens the SQLite database and checks that it has today's schema of the Python backend. The Go backend does
-// not migrate: an empty database gets the schema, one whose tables and columns are today's is used as it is, anything
-// else is refused. There is no schema version in this database.
+// Package db opens the SQLite database and checks that it has today's schema: the Python backend's, and the columns
+// added since. An empty database gets the schema, one that only lacks added columns gets these, one whose tables and
+// columns are today's is used as it is, anything else is refused. There is no schema version in this database.
 //
 // From the budget's backend-go, c6e67bc.
 package db
@@ -19,7 +19,7 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend/internal/db/q"
 )
 
-// create.sql is what SQLAlchemy's create_all gives an empty database (scripts/python-values.py writes it).
+// create.sql is the schema an empty database gets.
 //
 //go:embed create.sql
 var createSchema string
@@ -68,8 +68,8 @@ func errNotSQLite(url string) error {
 }
 
 // Setup creates the schema in an empty database and refuses every other one that is not on today's, or whose people were
-// never linked to the hub, with an error naming what is wrong; nothing is written to a refused database. Then, as
-// main.py, it makes the settings row if there is none.
+// never linked to the hub, with an error naming what is wrong; nothing is written to a refused database. A database of
+// before a column was added gets the column. Then, as main.py, it makes the settings row if there is none.
 func Setup(conn *sql.DB) error {
 	var tables int
 	if err := conn.QueryRow(`SELECT count(*) FROM sqlite_master
@@ -84,6 +84,8 @@ func Setup(conn *sql.DB) error {
 		return fmt.Errorf("db: %w", err)
 	} else if err := checkLinked(conn); err != nil {
 		return fmt.Errorf("db: %w", err)
+	} else if err := addColumns(conn); err != nil {
+		return fmt.Errorf("db: adding a column: %w", err)
 	}
 	if err := q.New(conn).EnsureSettings(context.Background()); err != nil {
 		return fmt.Errorf("db: %w", err)

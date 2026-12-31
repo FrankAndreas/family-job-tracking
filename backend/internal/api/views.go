@@ -58,10 +58,12 @@ type SummaryOut struct {
 	Location string `json:"location"`
 	Status   string `json:"status"`
 	// Which closing event, e.g. "position_filled" for a closed_rejection, and its note as the reason
-	ClosedBy      *string `json:"closed_by" nullable:"true"`
-	ClosedNote    *string `json:"closed_note" nullable:"true"`
-	Archived      bool    `json:"archived"`
-	Due           bool    `json:"due"`
+	ClosedBy   *string `json:"closed_by" nullable:"true"`
+	ClosedNote *string `json:"closed_note" nullable:"true"`
+	Archived   bool    `json:"archived"`
+	Due        bool    `json:"due"`
+	// SnoozedUntil is the day before which it is never due
+	SnoozedUntil  *string `json:"snoozed_until" nullable:"true"`
 	LastEventType *string `json:"last_event_type" nullable:"true"`
 	LastEventAt   *string `json:"last_event_at" nullable:"true"`
 	DaysSinceLast *int    `json:"days_since_last" nullable:"true"`
@@ -166,11 +168,16 @@ func timeline(events []q.Event) []status.Event {
 }
 
 // summary is views.summary; events are the application's, in the database's order.
-func summary(a q.Application, events []q.Event, followupDays int64, now time.Time) SummaryOut {
+func summary(a q.Application, events []q.Event, followupDays int64, now time.Time, zone *time.Location) SummaryOut {
 	line := timeline(events)
 	out := SummaryOut{ID: a.ID, Company: a.Company, Position: a.Position, Location: a.Location,
 		Status: status.Derive(line), Archived: a.Archived, MailTag: a.MailTag}
-	out.Due = status.IsDue(out.Status, a.Archived, line, int(followupDays), now)
+	quiet := a.Archived || status.Snoozed(a.SnoozedUntil.V.Time, localtime.Day(now, zone).Time)
+	out.Due = status.IsDue(out.Status, quiet, line, int(followupDays), now)
+	if a.SnoozedUntil.Valid {
+		until := a.SnoozedUntil.V.Format(time.DateOnly)
+		out.SnoozedUntil = &until
+	}
 	if closing, ok := status.Closing(line); ok {
 		out.ClosedBy = &closing.Type
 		// The note of that very event: of equal times the first, as status.Closing takes it
@@ -191,7 +198,7 @@ func summary(a q.Application, events []q.Event, followupDays int64, now time.Tim
 }
 
 // detail is views.detail of the application.
-func detail(ctx context.Context, tx *q.Queries, a q.Application, now time.Time) (out DetailOut, err error) {
+func detail(ctx context.Context, tx *q.Queries, a q.Application, now time.Time, zone *time.Location) (out DetailOut, err error) {
 	settings, err := getSettings(ctx, tx)
 	if err != nil {
 		return out, err
@@ -200,7 +207,7 @@ func detail(ctx context.Context, tx *q.Queries, a q.Application, now time.Time) 
 	if err != nil {
 		return out, err
 	}
-	out = DetailOut{SummaryOut: summary(a, events, settings.FollowupDays, now), ContactName: a.ContactName,
+	out = DetailOut{SummaryOut: summary(a, events, settings.FollowupDays, now, zone), ContactName: a.ContactName,
 		ContactEmail: a.ContactEmail, ContactPhone: a.ContactPhone, PostingURL: a.PostingUrl, Channel: a.Channel,
 		Notes: a.Notes, CreatedAt: localtime.ISO(a.CreatedAt.Time),
 		MailAddress: mailAddress(settings.InboundAddress, a.MailTag), Events: []EventOut{}}
@@ -225,7 +232,7 @@ func detail(ctx context.Context, tx *q.Queries, a q.Application, now time.Time) 
 }
 
 // summaries are all applications for the lists, in the database's order.
-func summaries(ctx context.Context, tx *q.Queries, followupDays int64, now time.Time) ([]SummaryOut, error) {
+func summaries(ctx context.Context, tx *q.Queries, followupDays int64, now time.Time, zone *time.Location) ([]SummaryOut, error) {
 	applications, err := tx.AllApplications(ctx)
 	if err != nil {
 		return nil, err
@@ -240,7 +247,7 @@ func summaries(ctx context.Context, tx *q.Queries, followupDays int64, now time.
 	}
 	out := make([]SummaryOut, 0, len(applications))
 	for _, a := range applications {
-		out = append(out, summary(a, byApplication[a.ID], followupDays, now))
+		out = append(out, summary(a, byApplication[a.ID], followupDays, now, zone))
 	}
 	return out, nil
 }

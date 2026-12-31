@@ -253,7 +253,8 @@ A mail forwarded by hand comes from you instead and lands in the Posteingang.
    - press **Test-Erinnerung senden** on the **Erinnerungen** card
 
 Once a day, after the set time, one e-mail goes to everyone who opted in. It lists the applications
-with no news for longer than the follow-up period, and the number of unassigned inbox mails. Nothing
+with no news for longer than the follow-up period, and the number of unassigned inbox mails. If a
+company asks for patience, set **Nachfassen erst ab** on the application's page: until that day it is not due. Nothing
 is sent on days without anything due. If sending fails, the card turns red with the error and the
 app retries every 15 minutes.
 

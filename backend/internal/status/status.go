@@ -72,9 +72,14 @@ func DaysSince(when, now time.Time) int {
 	return int(max(0, (now.UnixMicro()-when.UnixMicro())/day))
 }
 
-// IsDue says whether to follow up: still active, and nothing has happened for more than followupDays.
-func IsDue(status string, archived bool, events []Event, followupDays int, now time.Time) bool {
-	if archived || status != Active[0] && status != Active[1] {
+// Snoozed says whether the family wants to wait with following up until a day that is still to come; the zero time is
+// none. Both are dates at midnight UTC, today the family's.
+func Snoozed(until, today time.Time) bool { return today.Before(until) }
+
+// IsDue says whether to follow up: still active, and nothing has happened for more than followupDays. quiet is an
+// application that is archived or snoozed.
+func IsDue(status string, quiet bool, events []Event, followupDays int, now time.Time) bool {
+	if quiet || status != Active[0] && status != Active[1] {
 		return false
 	}
 	last, ok := Latest(events)

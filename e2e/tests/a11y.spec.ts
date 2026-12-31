@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { LENA, mockApi } from './api';
+import { DETAIL, LENA, mockApi } from './api';
 
 // Accessibility review 2026-11-08: axe finds nothing on any page or state, so a change that breaks a label, a contrast
 // or a heading fails here
@@ -44,6 +44,32 @@ test('application', async ({ page }) => {
     await page.getByRole('button', { name: 'bearbeiten' }).first().click();
     await page.getByRole('button', { name: '+ Ereignis' }).click();
     await noViolations(page, 'editing an event, and the new event form');
+});
+
+// Asked to wait: no reminder before the day, until it is taken back
+test('snooze', async ({ page }) => {
+    const sent: unknown[] = [];
+    let snoozed_until: string | null = null;
+    await page.route('**/api/applications/1', async (route) => {
+        if (route.request().method() === 'PATCH') {
+            const body = route.request().postDataJSON() as { snoozed_until: string | null };
+            sent.push(body);
+            ({ snoozed_until } = body);
+        }
+        await route.fulfill({ json: { ...DETAIL, snoozed_until } });
+    });
+    await page.goto('/bewerbungen/1');
+    const day = page.getByLabel('Nachfassen erst ab');
+    await expect(day).toHaveValue('');
+    await expect(page.getByRole('button', { name: 'Aufheben' })).toHaveCount(0);
+    await day.fill('2027-03-01');
+    await page.getByRole('button', { name: 'Merken' }).click();
+    await expect(page.getByRole('button', { name: 'Aufheben' })).toBeVisible();
+    await expect(day).toHaveValue('2027-03-01');
+    await noViolations(page, 'snoozed application');
+    await page.getByRole('button', { name: 'Aufheben' }).click();
+    await expect(day).toHaveValue('');
+    expect(sent).toEqual([{ snoozed_until: '2027-03-01' }, { snoozed_until: null }]);
 });
 
 test('suggestions, inbox, documents, settings', async ({ page }) => {

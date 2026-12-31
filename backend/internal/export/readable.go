@@ -15,6 +15,7 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend/internal/db/q"
 	"github.com/frankandreas/family-job-tracking/backend/internal/db/stored"
 	"github.com/frankandreas/family-job-tracking/backend/internal/files"
+	"github.com/frankandreas/family-job-tracking/backend/internal/localtime"
 	"github.com/frankandreas/family-job-tracking/backend/internal/status"
 )
 
@@ -173,7 +174,11 @@ func (e *Exporter) overview(r records) string {
 		if last, ok := status.Latest(line); ok {
 			lastEvent, lastContact = label(eventLabels, last.Type), e.date(last.OccurredAt)
 			if !a.Archived && slices.Contains(status.Active, found) {
-				followUp = e.date(last.OccurredAt.AddDate(0, 0, int(r.followupDays)))
+				from := last.OccurredAt.AddDate(0, 0, int(r.followupDays))
+				followUp = e.date(from)
+				if status.Snoozed(a.SnoozedUntil.V.Time, localtime.Day(from, e.Zone).Time) {
+					followUp = day(a.SnoozedUntil)
+				}
 			}
 		}
 		if closed {

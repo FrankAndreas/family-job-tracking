@@ -9,6 +9,29 @@ import (
 	"strings"
 )
 
+// added are the columns this backend has added to the Python backend's schema. They must allow NULL: a database of
+// before gets them at the start, with NULL in every row.
+var added = []struct{ table, column, kind string }{
+	{"applications", "snoozed_until", "DATE"},
+}
+
+// addColumns gives the database the added columns it lacks.
+func addColumns(conn *sql.DB) error {
+	have, err := columns(conn)
+	if err != nil {
+		return err
+	}
+	for _, a := range added {
+		if slices.Contains(have[a.table], a.column) {
+			continue
+		}
+		if _, err := conn.Exec("ALTER TABLE " + a.table + " ADD COLUMN " + a.column + " " + a.kind); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // columns are the names of the database's tables and of each table's columns. Their order, types and constraints are
 // left out: databases made fresh and ones upgrade.py brought up to date differ there.
 func columns(conn *sql.DB) (map[string][]string, error) {
@@ -45,7 +68,7 @@ func todays() (map[string][]string, error) {
 }
 
 // checkSchema refuses a database whose tables and columns are not today's, or where two users could have the same
-// hub_id, naming all that is wrong.
+// hub_id, naming all that is wrong. Added columns may be missing: addColumns makes them.
 func checkSchema(conn *sql.DB) error {
 	want, err := todays()
 	if err != nil {
@@ -61,7 +84,12 @@ func checkSchema(conn *sql.DB) error {
 			wrong = append(wrong, "table "+table+" is missing")
 			continue
 		}
-		if missing := without(want[table], have[table]); len(missing) > 0 {
+		missing := slices.DeleteFunc(without(want[table], have[table]), func(column string) bool {
+			return slices.ContainsFunc(added, func(a struct{ table, column, kind string }) bool {
+				return a.table == table && a.column == column
+			})
+		})
+		if len(missing) > 0 {
 			wrong = append(wrong, fmt.Sprintf("table %s lacks %s", table, strings.Join(missing, ", ")))
 		}
 		if unknown := without(have[table], want[table]); len(unknown) > 0 {

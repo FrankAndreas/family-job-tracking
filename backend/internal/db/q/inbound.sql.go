@@ -13,7 +13,7 @@ import (
 )
 
 const activeApplications = `-- name: ActiveApplications :many
-SELECT id, company, position, location, contact_name, contact_email, contact_phone, posting_url, channel, notes, mail_tag, archived, created_at, created_by FROM applications WHERE archived = 0 ORDER BY id
+SELECT id, company, position, location, contact_name, contact_email, contact_phone, posting_url, channel, notes, mail_tag, archived, created_at, created_by, snoozed_until FROM applications WHERE archived = 0 ORDER BY id
 `
 
 func (q *Queries) ActiveApplications(ctx context.Context) ([]Application, error) {
@@ -40,6 +40,7 @@ func (q *Queries) ActiveApplications(ctx context.Context) ([]Application, error)
 			&i.Archived,
 			&i.CreatedAt,
 			&i.CreatedBy,
+			&i.SnoozedUntil,
 		); err != nil {
 			return nil, err
 		}

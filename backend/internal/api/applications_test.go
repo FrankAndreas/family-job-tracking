@@ -442,6 +442,31 @@ func TestDashboardCountsAndDue(t *testing.T) {
 	}
 }
 
+func TestSnooze(t *testing.T) {
+	w, me := signedIn(t)
+	headers := w.Login(admin)
+	migros := w.CreateApplication(headers, "Migros", nil)
+	w.AddEvent(headers, migros["id"], apitest.Event{OccurredAt: ago(20)})
+	due := func() int { return len(list(me.Get("/api/dashboard").Want(200).JSON()["due"])) }
+	if before := me.Get(appPath(migros)).Want(200).JSON(); before["snoozed_until"] != nil || before["due"] != true || due() != 1 {
+		t.Errorf("%v", before)
+	}
+	later := time.Now().AddDate(0, 0, 5).Format(time.DateOnly)
+	snoozed := me.Patch(appPath(migros), map[string]any{"snoozed_until": later}).Want(200).JSON()
+	if snoozed["snoozed_until"] != later || snoozed["due"] != false || due() != 0 {
+		t.Errorf("%v", snoozed)
+	}
+	// Another change leaves it alone
+	if other := me.Patch(appPath(migros), map[string]any{"notes": "x"}).Want(200).JSON(); other["snoozed_until"] != later {
+		t.Errorf("%v", other)
+	}
+	me.Patch(appPath(migros), map[string]any{"snoozed_until": "bald"}).Want(422)
+	if after := me.Patch(appPath(migros), map[string]any{"snoozed_until": nil}).Want(200).JSON(); after["snoozed_until"] != nil ||
+		after["due"] != true || due() != 1 {
+		t.Errorf("%v", after)
+	}
+}
+
 func TestDashboardOrderAndCounts(t *testing.T) {
 	w, me := signedIn(t)
 	headers := w.Login(admin)
