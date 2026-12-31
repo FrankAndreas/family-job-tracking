@@ -4,6 +4,7 @@ import { EVENT_LABELS, EVENT_TYPES, REASON_EVENTS } from '../labels';
 import { useToast } from '../ToastContext';
 import type { EventType } from '../types';
 import { BUTTON, BUTTON_SECONDARY, INPUT } from '../ui';
+import { uploadProblem } from '../upload';
 
 // The current local time in the format of <input type="datetime-local">
 function nowForInput(): string {
@@ -38,6 +39,11 @@ export default function EventForm({ applicationId, defaultType, onSaved }: Props
 
     const submit = async (e: FormEvent) => {
         e.preventDefault();
+        const problem = uploadProblem(files);
+        if (problem) {
+            toast(problem);
+            return;
+        }
         setBusy(true);
         const form = new FormData();
         form.append('type', type);

@@ -223,7 +223,8 @@ replace `<domain>` below with it. Otherwise do **not** add a subdomain there.
    an application's `+tag` address: it lands in that application's timeline.
 
 If the app is unreachable or refuses the mail, the worker rejects it, so the sender gets a bounce and
-nothing is lost silently. Mails the app cannot read are kept as `.eml` in the Posteingang. Delivering
+nothing is lost silently. The bounce only says that the mail couldn't be delivered (or is too large); the
+reason is in the worker's log (see [Troubleshooting](#troubleshooting)). Mails the app cannot read are kept as `.eml` in the Posteingang. Delivering
 the same mail twice is detected by its Message-ID.
 
 **Mails from you count as sent:** save your own address under **Einstellungen → Mein Konto** (the card
@@ -604,10 +605,11 @@ the same. The examples use the suffix `papa`; pick your own.
 | Symptom | Check |
 |---|---|
 | Card "Eingehende Mails" is red | the error shown on the card; the mail is still in the Posteingang as `.eml` |
-| Mails bounce with "nicht angenommen (HTTP 302)" | the Access service token or the `api/inbound` Access application |
-| Mails bounce with "HTTP 401" | `INBOUND_SECRET` differs between `.env` and the worker secret |
-| Mails bounce with "APP_URL ist im Worker nicht gesetzt" | the worker secret `APP_URL` (`npx wrangler secret list`) |
-| Mails bounce with "nicht erreichbar" | `APP_URL` in the worker and the tunnel's published application route |
+| Mails bounce | the reason is in the worker's log: run `npx wrangler tail family-jobs-inbound` and send the mail again |
+| The worker's log says "nicht angenommen (HTTP 302)" | the Access service token or the `api/inbound` Access application |
+| It says "HTTP 401" | `INBOUND_SECRET` differs between `.env` and the worker secret |
+| It says "APP_URL ist im Worker nicht gesetzt" | the worker secret `APP_URL` (`npx wrangler secret list`) |
+| It says "nicht erreichbar" | `APP_URL` in the worker and the tunnel's published application route |
 | Mails arrive at the fallback address | the header `X-Family-Jobs-Error` of the forwarded mail says why |
 | Card "Erinnerungen" is red | the Resend error shown on the card (unverified domain, wrong key) |
 | Reminder e-mails have no links | `APP_URL` in `.env` |

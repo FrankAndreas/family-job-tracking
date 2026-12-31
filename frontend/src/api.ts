@@ -90,6 +90,8 @@ export function errorMessage(error: unknown, fallback = 'Etwas ist schiefgelaufe
     const detail = error.response?.data?.detail;
     if (typeof detail === 'string') return CODES[detail] ?? detail;
     if (Array.isArray(detail) && detail.length > 0) return detail.map((d: { msg: string }) => d.msg).join('; ');
+    // From a proxy in between, whose answer is a page: the app itself says which file is too large
+    if (error.response?.status === 413) return 'Das ist zu gross für einen Upload. Versuche es mit weniger oder kleineren Dateien.';
     return fallback;
 }
 

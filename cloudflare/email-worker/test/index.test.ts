@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deliver, type Env, type InboundMessage } from '../src/index';
 
 const env: Env = {
@@ -24,7 +24,14 @@ function message(forward = vi.fn(async () => undefined)) {
     return { msg, setReject, forward };
 }
 
+const NEUTRAL = 'Die Mail konnte nicht zugestellt werden. Bitte versuchen Sie es spaeter nochmals.';
+
 describe('deliver', () => {
+    // The sender gets a text without details; those are in the worker's log
+    const logged = vi.spyOn(console, 'error');
+    beforeEach(() => void logged.mockImplementation(() => undefined));
+    afterEach(() => void logged.mockReset());
+
     it('posts the raw mail with the secrets and the envelope recipient', async () => {
         const fetchMock = vi.fn(async () => new Response('{"status":"stored"}', { status: 200 }));
         const { msg, setReject } = message();
@@ -47,7 +54,15 @@ describe('deliver', () => {
     it.each([500, 401, 302])('rejects the mail when the app answers %i', async (status) => {
         const { msg, setReject } = message();
         await deliver(msg, env, (async () => new Response(null, { status })) as unknown as typeof fetch);
-        expect(setReject).toHaveBeenCalledOnce();
+        expect(setReject.mock.calls).toEqual([[NEUTRAL]]);
+        expect(logged).toHaveBeenCalledWith(expect.stringContaining(`HTTP ${status}`));
+    });
+
+    // Sending it again doesn't help
+    it('tells the sender when the mail is too large', async () => {
+        const { msg, setReject } = message();
+        await deliver(msg, env, (async () => new Response(null, { status: 413 })) as unknown as typeof fetch);
+        expect(setReject.mock.calls).toEqual([['Die Mail ist zu gross (hoechstens 25 MB).']]);
     });
 
     it('rejects the mail when the app is unreachable', async () => {
@@ -56,7 +71,8 @@ describe('deliver', () => {
             throw new Error('connection refused');
         };
         await deliver(msg, env, failing as unknown as typeof fetch);
-        expect(setReject).toHaveBeenCalledWith(expect.stringContaining('nicht erreichbar'));
+        expect(setReject.mock.calls).toEqual([[NEUTRAL]]);
+        expect(logged).toHaveBeenCalledWith(expect.stringContaining('connection refused'));
     });
 
     it('rejects the mail without calling out when APP_URL is not set', async () => {
@@ -64,7 +80,8 @@ describe('deliver', () => {
         const { msg, setReject } = message();
         await deliver(msg, { ...env, APP_URL: '' }, fetchMock as unknown as typeof fetch);
         expect(fetchMock).not.toHaveBeenCalled();
-        expect(setReject).toHaveBeenCalledWith(expect.stringContaining('APP_URL'));
+        expect(setReject.mock.calls).toEqual([[NEUTRAL]]);
+        expect(logged).toHaveBeenCalledWith(expect.stringContaining('APP_URL'));
     });
 
     describe('with a fallback address', () => {
@@ -100,7 +117,8 @@ describe('deliver', () => {
                 }),
             );
             await deliver(msg, withFallback, down);
-            expect(setReject).toHaveBeenCalledWith(expect.stringContaining('Weiterleitung fehlgeschlagen'));
+            expect(setReject.mock.calls).toEqual([[NEUTRAL]]);
+            expect(logged).toHaveBeenCalledWith(expect.stringContaining('Weiterleitung fehlgeschlagen'));
         });
     
         it('sends a note to the fallback address when the binding is there', async () => {
