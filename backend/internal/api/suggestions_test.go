@@ -16,6 +16,7 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend/internal/apitest"
 	"github.com/frankandreas/family-job-tracking/backend/internal/pagetitle"
 	"github.com/frankandreas/family-job-tracking/backend/internal/pagetitle/fakeweb"
+	"github.com/frankandreas/family-job-tracking/backend/internal/reminders"
 )
 
 const suggestions = "/api/suggestions"
@@ -384,6 +385,54 @@ func TestMailWithSeveralLinksAndDuplicates(t *testing.T) {
 	got := wantStatus(t, w.PostMail(again, ""), "suggestions")
 	if ids, ok := got["suggestion_ids"].([]any); !ok || len(ids) != 0 {
 		t.Errorf("%v", got)
+	}
+}
+
+// A mail that brings nothing new is answered, once: also when it is delivered again, or was stored for an application.
+func TestAMailWithKnownLinksIsAnswered(t *testing.T) {
+	answers := make(chan reminders.Mail, 10)
+	w := apitest.New(t, configureResend(func(_ context.Context, mail reminders.Mail) error {
+		answers <- mail
+		return nil
+	}), apitest.WithInbound)
+	me := w.Client(w.Login(admin))
+	w.CreateUser("Papa", false, map[string]any{"email": "papa@example.ch"})
+	postSuggestion(me, "https://jobs.ch/1", map[string]any{"company": "Migros"})
+	send := func(id, from, auth, body, status string) {
+		t.Helper()
+		raw := apitest.BuildMail(apitest.Mail{Sender: from, To: suggestionAddress, Auth: auth, MessageID: id, Body: body})
+		wantStatus(t, w.PostMail(raw, ""), status)
+	}
+	const papa = "papa@example.ch"
+	send("<new@x>", papa, apitest.Proved, "https://jobs.ch/2 https://jobs.ch/1", "suggestions")
+	send("<new@x>", papa, apitest.Proved, "https://jobs.ch/2 https://jobs.ch/1", "suggestions") // delivered again
+	send("<forged@x>", papa, "", "https://jobs.ch/1", "stored")
+	send("<stranger@x>", "fremd@spam.example", apitest.Proved, "https://jobs.ch/1", "stored")
+	send("<known@x>", papa, apitest.Proved, "https://jobs.ch/1/", "suggestions")
+	send("<known@x>", papa, apitest.Proved, "https://jobs.ch/1/", "suggestions")
+	select {
+	case mail := <-answers:
+		if !slices.Equal(mail.To, []string{papa}) || !strings.Contains(mail.Text, "Migros: am ") || mail.Key == "" {
+			t.Errorf("%+v", mail)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no answer")
+	}
+	// The others would have come by now, one after the other
+	time.Sleep(50 * time.Millisecond)
+	if n := len(answers); n != 0 {
+		t.Errorf("%d more, first %+v", n, <-answers)
+	}
+}
+
+// The signature's link is none, so the subject names the position.
+func TestMailWithASignature(t *testing.T) {
+	w, _ := papa(t)
+	raw := apitest.BuildMail(apitest.Mail{Sender: "papa@example.ch", To: suggestionAddress, Auth: apitest.Proved, Subject: "Koch EFZ",
+		Body: "https://yousty.ch/a\n\n-- \nPapa\nhttps://firma.ch/team"})
+	wantStatus(t, w.PostMail(raw, ""), "suggestions")
+	if got := text(t, w, "SELECT group_concat(url || '|' || position) FROM suggestions"); got != "https://yousty.ch/a|Koch EFZ" {
+		t.Errorf("%q", got)
 	}
 }
 

@@ -33,8 +33,8 @@ type Mail struct {
 	// Date is in UTC; nil if missing or unreadable
 	Date        *time.Time
 	Attachments []Attachment
-	// HTMLLinks are the hrefs of the HTML part, for suggestion mails
-	HTMLLinks []string
+	// HTMLLinks are the hrefs of the HTML part, for suggestion mails, and SignatureLinks those inside a signature
+	HTMLLinks, SignatureLinks []string
 	// SenderProved: Cloudflare confirmed that the mail comes from From's domain; anyone can write a From address
 	SenderProved bool
 }
@@ -115,7 +115,7 @@ func Parse(raw []byte, envelopeTo string, zone *time.Location) (parsed *Mail, er
 		}
 	}
 	out.Attachments = attachments(msg, raw)
-	out.HTMLLinks = links(msg)
+	out.HTMLLinks, out.SignatureLinks = links(msg)
 	return out, nil
 }
 
@@ -153,7 +153,7 @@ func attachments(msg *mail.Part, raw []byte) []Attachment {
 }
 
 // links are only needed for suggestion mails, so an HTML part that can't be decoded never makes the mail unreadable.
-func links(msg *mail.Part) (out []string) {
+func links(msg *mail.Part) (out, signature []string) {
 	var err error
 	defer func() {
 		var failed *Error
@@ -163,7 +163,7 @@ func links(msg *mail.Part) (out []string) {
 	}()
 	defer mail.Catch(&err)
 	if part := msg.Body("html"); part != nil {
-		out = linksOf(part.Content())
+		out, signature = linksOf(part.Content())
 	}
-	return out
+	return out, signature
 }

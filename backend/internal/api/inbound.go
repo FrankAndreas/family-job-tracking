@@ -5,13 +5,19 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"io"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/frankandreas/family-job-tracking/backend/internal/apierr"
+	"github.com/frankandreas/family-job-tracking/backend/internal/config"
+	"github.com/frankandreas/family-job-tracking/backend/internal/inbound"
+	"github.com/frankandreas/family-job-tracking/backend/internal/reminders"
+	"github.com/frankandreas/family-job-tracking/backend/internal/suggestions"
 )
 
 // maxMailBytes is the largest mail taken.
@@ -75,6 +81,10 @@ func (s *server) receiveMail(ctx context.Context, in *struct{ uploadRequest }) (
 	if err != nil {
 		return nil, err
 	}
+	if result.Known != nil {
+		// The worker doesn't wait for it. A stop waits for one being sent (Reminders.Shutdown)
+		go s.Reminders.Tell(context.WithoutCancel(ctx), knownMail(result.Known, s.Settings))
+	}
 	out := &inboundOutput{}
 	switch result.Status {
 	case "stored":
@@ -85,6 +95,15 @@ func (s *server) receiveMail(ctx context.Context, in *struct{ uploadRequest }) (
 		out.Body = mailDuplicate{Status: result.Status}
 	}
 	return out, nil
+}
+
+// knownMail is the answer to a mail whose links are all known.
+func knownMail(known *inbound.Known, settings config.Settings) reminders.Mail {
+	mail := reminders.Mail{To: []string{known.To}}
+	mail.Subject, mail.Text, mail.HTML = suggestions.KnownMail(known.Links, settings.AppURL, settings.Zone)
+	sum := sha256.Sum256([]byte(known.MessageID))
+	mail.Key = "known-links/" + hex.EncodeToString(sum[:])
+	return mail
 }
 
 func (s *server) inboundRoutes() {

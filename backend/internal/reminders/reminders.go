@@ -413,6 +413,22 @@ func (s *Service) SendTest(ctx context.Context, user *auth.User) error {
 	return s.inTx(ctx, func(tx *q.Queries) error { return tx.SetTestReminderSent(ctx, nullTime(now)) })
 }
 
+// Tell sends a mail that is no reminder, such as an answer: nothing about it is stored, and a failure is only logged. It
+// is sent once a day for each key. Nothing is sent when Resend isn't set up.
+func (s *Service) Tell(ctx context.Context, mail Mail) {
+	if !s.Settings.RemindersConfigured() {
+		return
+	}
+	unlock, err := s.lock()
+	if err == nil {
+		defer unlock()
+		err = s.send(ctx, mail)
+	}
+	if err != nil {
+		slog.Error("Sending an answer failed", "error", address.ReplaceAllString(err.Error(), "***"))
+	}
+}
+
 // UntilNext is how long to wait after a check: 15 minutes, less if the reminder's time comes before that. A time shortly
 // before midnight would be missed otherwise.
 func (s *Service) UntilNext(ctx context.Context) (time.Duration, error) {

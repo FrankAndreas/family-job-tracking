@@ -80,12 +80,16 @@ func splitLines(s string) []string {
 	return out
 }
 
-// linksOf is _LinkCollector.
-func linksOf(page string) []string {
-	var links []string
+// linksOf is _LinkCollector: the hrefs of a page, those inside a signature apart. Gmail, Outlook and Thunderbird put it
+// into a div with "signature" in its class or id.
+func linksOf(page string) (links, signature []string) {
+	inside := 0 // open divs, from the signature's on
 	mail.ParseHTML(page, mail.HTMLHandler{
 		Attributes: true,
 		Start: func(tag string, attrs []mail.HTMLAttr) {
+			if tag == "div" && (inside > 0 || isSignature(attrs)) {
+				inside++
+			}
 			if tag != "a" {
 				return
 			}
@@ -96,10 +100,25 @@ func linksOf(page string) []string {
 					href = a.Value
 				}
 			}
-			if href != "" {
-				links = append(links, pytext.Strip(href))
+			switch href = pytext.Strip(href); {
+			case href == "":
+			case inside > 0:
+				signature = append(signature, href)
+			default:
+				links = append(links, href)
+			}
+		},
+		End: func(tag string) {
+			if tag == "div" && inside > 0 {
+				inside--
 			}
 		},
 	})
-	return links
+	return links, signature
+}
+
+func isSignature(attrs []mail.HTMLAttr) bool {
+	return slices.ContainsFunc(attrs, func(a mail.HTMLAttr) bool {
+		return (a.Name == "class" || a.Name == "id") && strings.Contains(strings.ToLower(a.Value), "signature")
+	})
 }

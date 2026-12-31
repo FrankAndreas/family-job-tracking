@@ -1,8 +1,10 @@
 package pagetitle
 
 import (
+	"bytes"
 	"strings"
 
+	"golang.org/x/net/html"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
@@ -16,8 +18,67 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend/internal/pyurl"
 )
 
-// charsetOf is the charset a Content-Type names, else utf-8 (_charset).
-func charsetOf(contentType string) string {
+// headBytes is how far into a page its own charset is looked for; browsers look at the first 1024 bytes.
+const headBytes = 4096
+
+// charsetOf is the charset a page is read in: the one its Content-Type names, else the one the page itself names, else
+// utf-8.
+func charsetOf(contentType string, page []byte) string {
+	if named := namedCharset(contentType); named != "" {
+		return named
+	}
+	page = page[:min(len(page), headBytes)]
+	switch {
+	case bytes.HasPrefix(page, []byte("\xef\xbb\xbf")):
+		return "utf-8"
+	case bytes.HasPrefix(page, []byte("\xff\xfe")), bytes.HasPrefix(page, []byte("\xfe\xff")):
+		return "utf-16"
+	}
+	switch name := codecName(metaCharset(page)); {
+	case name == "latin_1" || name == "ascii":
+		// What browsers take them for: the quotes and dashes of Windows are in it
+		return "cp1252"
+	case name == "" || strings.HasPrefix(name, "utf_16") || strings.HasPrefix(name, "utf_32"):
+		// The tag was read a byte a letter, so it can't be true
+		return "utf-8"
+	default:
+		return name
+	}
+}
+
+// metaCharset is what the first <meta charset="..."> or <meta http-equiv="Content-Type" content="..."> names, "" for
+// none.
+func metaCharset(page []byte) string {
+	tokens := html.NewTokenizer(bytes.NewReader(page))
+	for {
+		switch tokens.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tag, more := tokens.TagName()
+			if string(tag) != "meta" {
+				continue
+			}
+			values := map[string]string{}
+			for more {
+				var key, value []byte
+				key, value, more = tokens.TagAttr()
+				values[string(key)] = string(value)
+			}
+			if named := pytext.Strip(values["charset"]); named != "" {
+				return named
+			}
+			if strings.EqualFold(pytext.Strip(values["http-equiv"]), "content-type") {
+				if named := namedCharset(values["content"]); named != "" {
+					return named
+				}
+			}
+		}
+	}
+}
+
+// namedCharset is the charset a Content-Type names, "" for none (_charset).
+func namedCharset(contentType string) string {
 	params := strings.Split(contentType, ";")
 	for _, param := range params[1:] {
 		key, value, _ := strings.Cut(param, "=")
@@ -25,7 +86,7 @@ func charsetOf(contentType string) string {
 			return strings.Trim(value, `"`)
 		}
 	}
-	return "utf-8"
+	return ""
 }
 
 // codecs are Python's text codecs that pages use, by their module's name; the others count as unknown.

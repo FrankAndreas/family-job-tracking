@@ -402,8 +402,24 @@ func TestHTMLAsPython(t *testing.T) {
 		Links      []string
 	}](t, "html.json", "html") {
 		equal(t, "text of "+c.HTML, htmlToText(c.HTML), c.Text)
-		equal(t, "links of "+c.HTML, listed(linksOf(c.HTML)), c.Links)
+		equal(t, "links of "+c.HTML, listed(htmlLinks(c.HTML)), c.Links)
 	}
+}
+
+func htmlLinks(page string) []string {
+	links, _ := linksOf(page)
+	return links
+}
+
+// The links of a signature are told apart by what the mail programs call its element.
+func TestLinksOfASignature(t *testing.T) {
+	links, signature := linksOf(`<div>Schau <a href="https://yousty.ch/1">hier</a></div>
+		<span class="gmail_signature_prefix">-- </span><br>
+		<div dir="ltr" class="gmail_signature"><div>Papa <a href="https://firma.ch/team">Firma</a></div><a href="https://firma.ch/blog">Blog</a></div>
+		<div class="gmail_quote">Von: <a href="https://yousty.ch/2">weitergeleitet</a>
+		<div id="ms-outlook-mobile-signature"><a href="https://aka.ms/x">Outlook</a></div></div><a href="https://yousty.ch/3">x</a>`)
+	equal(t, "links", links, []string{"https://yousty.ch/1", "https://yousty.ch/2", "https://yousty.ch/3"})
+	equal(t, "signature", signature, []string{"https://firma.ch/team", "https://firma.ch/blog", "https://aka.ms/x"})
 }
 
 // listed is a list as the table has it: never null.
