@@ -117,9 +117,23 @@ jobs:
           # One case runs the update script from before the Go backend, from the history
           fetch-depth: 0
       - name: Check the shell scripts
-        run: shellcheck --severity=warning scripts/nas-update.sh scripts/test-nas-update.sh scripts/deploy-nas.sh
-      - uses: docker/setup-buildx-action@v4
+        run: shellcheck --severity=warning scripts/nas-update.sh scripts/test-nas-update.sh scripts/deploy-nas.sh scripts/update-test-needed.sh
+      # A pull request that touches nothing of this skips the rest (the check then passes in seconds); main never does.
+      # What is checked out there is the merge with main, whose first parent is main
+      - name: See whether the test is needed
+        id: test
+        run: |
+          code=0
+          scripts/update-test-needed.sh HEAD^1 HEAD || code=$?
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$code" != 1 ]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Not run: this change touches nothing the update script's test looks at. It runs on main"
+          fi
+      - if: steps.test.outputs.needed
+        uses: docker/setup-buildx-action@v4
       - name: Build the backend's image
+        if: steps.test.outputs.needed
         uses: docker/build-push-action@v7
         with:
           context: backend
@@ -130,6 +144,7 @@ jobs:
             type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=go-nas
       - name: Test the update script
+        if: steps.test.outputs.needed
         run: scripts/test-nas-update.sh
         env:
           PART: ${{ matrix.part }}

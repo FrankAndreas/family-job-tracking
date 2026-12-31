@@ -40,14 +40,28 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # "Re-run jobs" on an old run of main must not take `latest` back to that version: a repeated run gives it only
+      # if its commit is still main's newest. A first run always may: they run one after the other (above).
+      # And `latest` only from main: a run started by hand on a branch must not reach the NAS
+      - name: See whether this version is the latest
+        id: version
+        run: |
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$GITHUB_REF" = refs/heads/main ] && { [ "$GITHUB_RUN_ATTEMPT" = 1 ] || [ "$newest" = "$GITHUB_SHA" ]; }; then
+            echo "latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The image doesn't get the tag latest: not main, or an old run repeated (main is at $newest)"
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@v6
         with:
           images: ${{ matrix.image }}
-          # `latest` only from main (below): a run started by hand on a branch must not reach the NAS
           flavor: latest=false
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ steps.version.outputs.latest }}
             type=sha
       - uses: docker/build-push-action@v7
         with:

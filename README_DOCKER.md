@@ -101,6 +101,10 @@ counts for nothing. The tunnel also carries the incoming e-mails (the worker, be
 4. Everyone who uses it from outside needs a **confirmed** e-mail address in the hub (the one Cloudflare's code is sent
    to). Unknown addresses see "Kein Zugang".
 
+From outside there are two logins, Cloudflare's code and then the family hub. To be asked for the code less often, give
+the application from step 2 a longer **Session Duration**, e.g. **1 month** (**Access controls → Applications**, open it).
+On a lost phone that login then lasts as long, too, until someone ends it in Zero Trust (revoke the user's sessions).
+
 "Abmelden" from outside ends the Cloudflare login (`/cdn-cgi/access/logout`), for every family app at once.
 
 Never publish step 1 without step 2: the Access application for people is what keeps strangers out. Without it the API
