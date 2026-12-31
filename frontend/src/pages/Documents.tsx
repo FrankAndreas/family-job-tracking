@@ -6,6 +6,7 @@ import { useToast } from '../ToastContext';
 import type { AppDocument, DocumentCategory, DossierPreview } from '../types';
 import { BUTTON, CARD, INPUT } from '../ui';
 import { usePageTitle } from '../pageTitle';
+import { uploadProblem } from '../upload';
 
 function stem(filename: string): string {
     const dot = filename.lastIndexOf('.');
@@ -43,6 +44,11 @@ export default function Documents() {
     const submit = async (event: FormEvent) => {
         event.preventDefault();
         if (!file) return;
+        const problem = uploadProblem([file]);
+        if (problem) {
+            toast(problem);
+            return;
+        }
         setUploading(true);
         const form = new FormData();
         form.append('file', file);
