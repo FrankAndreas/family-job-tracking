@@ -125,6 +125,26 @@ func TestExportIsPythons(t *testing.T) {
 	}
 }
 
+// "Nachfassen ab" is the later of the snooze and the end of the follow-up period (10 days).
+func TestTheOverviewKnowsTheSnooze(t *testing.T) {
+	w := apitest.New(t)
+	for i, until := range []any{nil, "2026-09-05", "2026-10-20"} {
+		w.Exec(`INSERT INTO applications (id, company, position, location, contact_name, contact_email, contact_phone,
+			posting_url, channel, notes, mail_tag, archived, created_at, snoozed_until)
+			VALUES (?, 'Migros', '', '', '', '', '', '', 'email', '', ?, 0, '2026-09-01 08:00:00.000000', ?)`, i+1, strconv.Itoa(i), until)
+		w.Exec(`INSERT INTO events (application_id, occurred_at, type, note, created_at)
+			VALUES (?, '2026-09-01 08:00:00.000000', 'sent', '', '2026-09-01 08:00:00.000000')`, i+1)
+	}
+	_, content := contents(t, zipped(t, exporter(w)))
+	var got []string
+	for _, row := range strings.Split(strings.TrimSpace(content["uebersicht.csv"]), "\r\n")[1:] {
+		got = append(got, strings.Split(row, ";")[8])
+	}
+	if want := []string{"11.09.2026", "11.09.2026", "20.10.2026"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
 // Every column of the schema is exported, or left out on purpose.
 func TestNoColumnIsForgotten(t *testing.T) {
 	var table exportTable

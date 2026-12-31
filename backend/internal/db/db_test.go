@@ -125,7 +125,14 @@ func wantSettings(t *testing.T, conn *sql.DB) {
 // The database Go makes is the one SQLAlchemy's create_all makes, with the settings row.
 func TestFreshSchemaMatchesPython(t *testing.T) {
 	conn := ready(t)
-	if got, want := statements(t, conn), python(t, "fresh"); !slices.Equal(got, want) {
+	want := python(t, "fresh")
+	// What this backend has added since
+	for i, s := range want {
+		if strings.HasPrefix(s, "CREATE TABLE applications ") {
+			want[i] = strings.Replace(s, "created_by INTEGER,", "created_by INTEGER,\n\tsnoozed_until DATE,", 1)
+		}
+	}
+	if got := statements(t, conn); !slices.Equal(got, want) {
 		t.Errorf("schema differs from Python's\ngot:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	wantSettings(t, conn)
@@ -139,11 +146,12 @@ func TestOpensAnUpgradedDatabase(t *testing.T) {
 	}
 	exec(t, conn, `INSERT INTO users (name, is_admin, email, wants_reminders, created_at, hub_id)
 		VALUES ('Papa', 1, 'papa@example.ch', 1, '2026-10-01 10:00:00', 7)`)
+	if err := db.Setup(conn); err != nil {
+		t.Fatal(err)
+	}
 	before := statements(t, conn)
-	for range 2 {
-		if err := db.Setup(conn); err != nil {
-			t.Fatal(err)
-		}
+	if err := db.Setup(conn); err != nil {
+		t.Fatal(err)
 	}
 	if after := statements(t, conn); !slices.Equal(after, before) {
 		t.Errorf("the schema changed: %q", after)
@@ -151,6 +159,25 @@ func TestOpensAnUpgradedDatabase(t *testing.T) {
 	wantSettings(t, conn)
 	if n := count(t, conn, "users"); n != 1 {
 		t.Errorf("%d users", n)
+	}
+}
+
+// A database of before the snooze gets its column at the start, and keeps its applications.
+func TestSetupAddsTheSnooze(t *testing.T) {
+	conn := opened(t)
+	for _, s := range python(t, "fresh") {
+		exec(t, conn, s)
+	}
+	exec(t, conn, `INSERT INTO applications (company, position, location, contact_name, contact_email, contact_phone,
+		posting_url, channel, notes, mail_tag, archived, created_at)
+		VALUES ('Migros', '', '', '', '', '', '', 'email', '', 'abcd', 0, '2026-10-01 10:00:00.000000')`)
+	for range 2 {
+		if err := db.Setup(conn); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(t, conn, "applications WHERE company = 'Migros' AND snoozed_until IS NULL"); n != 1 {
+			t.Errorf("%d applications", n)
+		}
 	}
 }
 
@@ -182,6 +209,8 @@ func TestSetupRefusesAnotherSchema(t *testing.T) {
 		{"the PIN days", []string{"ALTER TABLE users ADD COLUMN pin_hash VARCHAR"}, []string{"users", "pin_hash"}},
 		{"without theme", []string{"ALTER TABLE users DROP COLUMN theme"}, []string{"users", "theme"}},
 		{"a missing table", []string{"DROP TABLE suggestions"}, []string{"suggestions"}},
+		{"without theme and snooze", []string{"ALTER TABLE users DROP COLUMN theme",
+			"ALTER TABLE applications DROP COLUMN snoozed_until"}, []string{"users", "theme"}},
 		{"an unknown table", []string{"CREATE TABLE things (id INTEGER)"}, []string{"things"}},
 		{"an unknown column", []string{"ALTER TABLE applications ADD COLUMN salary INTEGER"}, []string{"applications", "salary"}},
 	} {

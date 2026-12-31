@@ -13,7 +13,7 @@ import (
 )
 
 const applicationsWithPostingURL = `-- name: ApplicationsWithPostingURL :many
-SELECT id, company, position, location, contact_name, contact_email, contact_phone, posting_url, channel, notes, mail_tag, archived, created_at, created_by FROM applications WHERE posting_url != '' ORDER BY created_at, id
+SELECT id, company, position, location, contact_name, contact_email, contact_phone, posting_url, channel, notes, mail_tag, archived, created_at, created_by, snoozed_until FROM applications WHERE posting_url != '' ORDER BY created_at, id
 `
 
 func (q *Queries) ApplicationsWithPostingURL(ctx context.Context) ([]Application, error) {
@@ -40,6 +40,7 @@ func (q *Queries) ApplicationsWithPostingURL(ctx context.Context) ([]Application
 			&i.Archived,
 			&i.CreatedAt,
 			&i.CreatedBy,
+			&i.SnoozedUntil,
 		); err != nil {
 			return nil, err
 		}

@@ -189,6 +189,20 @@ func TestBuildDigest(t *testing.T) {
 	}
 }
 
+// The day is the family's: at 23:30 UTC it is the next one in Zurich.
+func TestDigestWaitsForTheSnooze(t *testing.T) {
+	w := newWorld(t)
+	id := w.application("Migros", 15, "sent", false)
+	w.Exec("UPDATE applications SET snoozed_until = ? WHERE id = ?", after.AddDate(0, 0, 3).Format(time.DateOnly), id)
+	late := time.Date(after.Year(), after.Month(), after.Day(), 23, 30, 0, 0, time.UTC)
+	if digest := w.digest(late.AddDate(0, 0, 1)); len(digest.Due) != 0 {
+		t.Errorf("the day before: %+v", digest.Due)
+	}
+	if digest := w.digest(late.AddDate(0, 0, 2)); len(digest.Due) != 1 {
+		t.Errorf("on the day: %+v", digest.Due)
+	}
+}
+
 func TestRenderWithAndWithoutLinks(t *testing.T) {
 	w := newWorld(t)
 	id := w.application("Migros", 15, "sent", false)

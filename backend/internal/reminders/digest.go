@@ -91,9 +91,11 @@ func BuildDigest(ctx context.Context, tx *q.Queries, now time.Time, zone *time.L
 	for _, e := range all {
 		events[e.ApplicationID] = append(events[e.ApplicationID], status.Event{Type: e.Type, OccurredAt: e.OccurredAt.Time})
 	}
+	today := localtime.Day(now, zone).Time
 	for _, a := range applications {
 		line := events[a.ID]
-		if a.Archived || !status.IsDue(status.Derive(line), a.Archived, line, int(settings.FollowupDays), now) {
+		quiet := a.Archived || status.Snoozed(a.SnoozedUntil.V.Time, today)
+		if !status.IsDue(status.Derive(line), quiet, line, int(settings.FollowupDays), now) {
 			continue
 		}
 		last, _ := status.Latest(line)
@@ -104,7 +106,7 @@ func BuildDigest(ctx context.Context, tx *q.Queries, now time.Time, zone *time.L
 		return digest, err
 	}
 	since := sql.Null[time.Time]{V: settings.LastReminderSentAt.V.Time, Valid: settings.LastReminderSentAt.Valid}
-	digest.NewSuggestions, digest.DeadlineSoon, err = suggestionLists(ctx, tx, since, localtime.Day(now, zone).Time)
+	digest.NewSuggestions, digest.DeadlineSoon, err = suggestionLists(ctx, tx, since, today)
 	return digest, err
 }
 

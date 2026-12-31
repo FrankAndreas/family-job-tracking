@@ -85,6 +85,25 @@ func TestRestoreFromAFileLeavesTheFileAlone(t *testing.T) {
 	}
 }
 
+// The NAS script puts the backup from before an update back, also with the new image.
+func TestRestoreTakesABackupOfBeforeTheSnooze(t *testing.T) {
+	u, _ := backedUp(t)
+	old := databaseWith(t, append(python(t, "fresh"), `INSERT INTO users (name, is_admin, wants_reminders, is_active,
+		email_from_hub, created_at, hub_id) VALUES ('Lena', 1, 0, 1, 0, '2026-10-01 10:00:00.000000', 1)`)...)
+	if err := db.Restore(u, "-", bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	wantName(t, u, "Lena")
+	conn, err := db.Open(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := db.Setup(conn); err != nil {
+		t.Error(err)
+	}
+}
+
 // databaseWith is the file of an SQLite database made by these statements.
 func databaseWith(t *testing.T, statements ...string) []byte {
 	t.Helper()

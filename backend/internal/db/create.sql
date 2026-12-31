@@ -1,4 +1,4 @@
--- What SQLAlchemy's create_all gives an empty database (scripts/python-values.py writes this file)
+-- What SQLAlchemy's create_all gave an empty database, and what this backend has added since (schema.go: added)
 CREATE TABLE users (
 	id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
 	name VARCHAR(50) NOT NULL,
@@ -41,6 +41,7 @@ CREATE TABLE applications (
 	archived BOOLEAN NOT NULL,
 	created_at DATETIME NOT NULL,
 	created_by INTEGER,
+	snoozed_until DATE,
 	PRIMARY KEY (id),
 	UNIQUE (mail_tag),
 	FOREIGN KEY(created_by) REFERENCES users (id) ON DELETE SET NULL

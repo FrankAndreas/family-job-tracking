@@ -68,6 +68,18 @@ func TestNotDueWhenArchivedClosedOrDraft(t *testing.T) {
 	}
 }
 
+func TestSnoozedUntilTheDay(t *testing.T) {
+	today := time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		until time.Time
+		want  bool
+	}{{time.Time{}, false}, {today.Add(-day), false}, {today, false}, {today.Add(day), true}} {
+		if got := status.Snoozed(c.until, today); got != c.want {
+			t.Errorf("until %v: %v", c.until, got)
+		}
+	}
+}
+
 func TestLatestAndDaysSince(t *testing.T) {
 	last, ok := status.Latest(events(ev("sent", 5), ev("followed_up", 2)))
 	if !ok || last.Type != "followed_up" {

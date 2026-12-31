@@ -25,6 +25,7 @@ type Application struct {
 	Archived     bool
 	CreatedAt    stored.Time
 	CreatedBy    sql.NullInt64
+	SnoozedUntil stored.NullDate
 }
 
 type Attachment struct {

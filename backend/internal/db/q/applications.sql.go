@@ -13,7 +13,7 @@ import (
 )
 
 const allApplications = `-- name: AllApplications :many
-SELECT id, company, position, location, contact_name, contact_email, contact_phone, posting_url, channel, notes, mail_tag, archived, created_at, created_by FROM applications ORDER BY id
+SELECT id, company, position, location, contact_name, contact_email, contact_phone, posting_url, channel, notes, mail_tag, archived, created_at, created_by, snoozed_until FROM applications ORDER BY id
 `
 
 func (q *Queries) AllApplications(ctx context.Context) ([]Application, error) {
@@ -40,6 +40,7 @@ func (q *Queries) AllApplications(ctx context.Context) ([]Application, error) {
 			&i.Archived,
 			&i.CreatedAt,
 			&i.CreatedBy,
+			&i.SnoozedUntil,
 		); err != nil {
 			return nil, err
 		}
@@ -92,7 +93,7 @@ func (q *Queries) AllEvents(ctx context.Context) ([]Event, error) {
 
 const applicationByID = `-- name: ApplicationByID :one
 
-SELECT id, company, position, location, contact_name, contact_email, contact_phone, posting_url, channel, notes, mail_tag, archived, created_at, created_by FROM applications WHERE id = ?
+SELECT id, company, position, location, contact_name, contact_email, contact_phone, posting_url, channel, notes, mail_tag, archived, created_at, created_by, snoozed_until FROM applications WHERE id = ?
 `
 
 // applications_api.py's reads and writes. Lists are read in id order, as SQLite gives Python's queries without one.
@@ -114,6 +115,7 @@ func (q *Queries) ApplicationByID(ctx context.Context, id int64) (Application, e
 		&i.Archived,
 		&i.CreatedAt,
 		&i.CreatedBy,
+		&i.SnoozedUntil,
 	)
 	return i, err
 }
@@ -383,7 +385,7 @@ const insertApplication = `-- name: InsertApplication :one
 INSERT INTO applications (company, position, location, contact_name, contact_email, contact_phone, posting_url,
     channel, notes, mail_tag, archived, created_at, created_by)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-RETURNING id, company, position, location, contact_name, contact_email, contact_phone, posting_url, channel, notes, mail_tag, archived, created_at, created_by
+RETURNING id, company, position, location, contact_name, contact_email, contact_phone, posting_url, channel, notes, mail_tag, archived, created_at, created_by, snoozed_until
 `
 
 type InsertApplicationParams struct {
@@ -432,6 +434,7 @@ func (q *Queries) InsertApplication(ctx context.Context, arg InsertApplicationPa
 		&i.Archived,
 		&i.CreatedAt,
 		&i.CreatedBy,
+		&i.SnoozedUntil,
 	)
 	return i, err
 }
@@ -525,7 +528,7 @@ func (q *Queries) MailTagTaken(ctx context.Context, mailTag string) (int64, erro
 
 const updateApplication = `-- name: UpdateApplication :exec
 UPDATE applications SET company = ?, position = ?, location = ?, contact_name = ?, contact_email = ?,
-    contact_phone = ?, posting_url = ?, channel = ?, notes = ?, archived = ?
+    contact_phone = ?, posting_url = ?, channel = ?, notes = ?, archived = ?, snoozed_until = ?
 WHERE id = ?
 `
 
@@ -540,6 +543,7 @@ type UpdateApplicationParams struct {
 	Channel      string
 	Notes        string
 	Archived     bool
+	SnoozedUntil stored.NullDate
 	ID           int64
 }
 
@@ -555,6 +559,7 @@ func (q *Queries) UpdateApplication(ctx context.Context, arg UpdateApplicationPa
 		arg.Channel,
 		arg.Notes,
 		arg.Archived,
+		arg.SnoozedUntil,
 		arg.ID,
 	)
 	return err
