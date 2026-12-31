@@ -472,8 +472,8 @@ sudo docker restart jobs-frontend
 The backend was written in Python until December 2026. Since then `…/backend:latest` is the Go backend, which needs much
 less memory and uses the same database, files and `.env`.
 
-- **`compose.yaml` names `…/backend-go:latest`** (the Go backend's name while both existed): it is the same image and still
-  gets every update, for now. Run `scripts/deploy-nas.sh` and answer **y** when it shows the repository's `compose.yaml`,
+- **`compose.yaml` names `…/backend-go:latest`** (the Go backend's name while both existed): that name gets no more
+  updates. Run `scripts/deploy-nas.sh` and answer **y** when it shows the repository's `compose.yaml`,
   or change the line by hand and run it with `--force`:
   ```yaml
       image: ghcr.io/frankandreas/family-job-tracking/backend:latest
