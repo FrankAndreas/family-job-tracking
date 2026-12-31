@@ -4,6 +4,8 @@ package db_test
 import (
 	"bytes"
 	"database/sql"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +46,17 @@ func wantName(t *testing.T, u, want string) {
 }
 
 func pathOf(u string) string { return strings.TrimPrefix(u, "sqlite:///") }
+
+// wantUntouched: what the file had when it was opened is still in it, however the database was replaced meanwhile.
+func wantUntouched(t *testing.T, f *os.File, want []byte) {
+	t.Helper()
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(f); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("the damaged file has %d bytes now, had %d (%v): a power cut could have left it so", len(got), len(want), err)
+	}
+}
 
 func inode(t *testing.T, path string) uint64 {
 	t.Helper()
@@ -238,7 +251,19 @@ func TestRestoreReplacesADamagedDatabase(t *testing.T) {
 			if err := os.WriteFile(path, damaged, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			before := inode(t, path)
+			// The new database takes the name when it is whole: a power cut leaves the one or the other
+			if err := os.Chmod(path, 0o640); err != nil {
+				t.Fatal(err)
+			}
+			old, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer old.Close()
+			// Left by a restore that was cut off
+			if err := os.WriteFile(path+".restoring", []byte("half"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			for _, suffix := range []string{"-journal", "-wal", "-shm"} {
 				if err := os.WriteFile(path+suffix, []byte("left over"+suffix), 0o600); err != nil {
 					t.Fatal(err)
@@ -250,15 +275,59 @@ func TestRestoreReplacesADamagedDatabase(t *testing.T) {
 			wantName(t, u, "Lena")
 			// Under the names SQLite looks for beside the copy; it makes the -shm itself
 			wantCopies(t, u, damaged, []byte("left over-journal"), []byte("left over-wal"))
-			if after := inode(t, path); after != before {
-				t.Errorf("inode %d, was %d", after, before)
+			wantUntouched(t, old, damaged)
+			if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o640 {
+				t.Errorf("%v, %v", info.Mode(), err)
 			}
-			for _, suffix := range []string{"-journal", "-wal", "-shm"} {
+			for _, suffix := range []string{"-journal", "-wal", "-shm", ".restoring"} {
 				if _, err := os.Stat(path + suffix); !os.IsNotExist(err) {
 					t.Errorf("%s: %v, want it gone", suffix, err)
 				}
 			}
 		})
+	}
+}
+
+// Until the new database is there the damaged one keeps its journal: here it can't be written.
+func TestAFailedReplacementLeavesADamagedDatabaseAsItWas(t *testing.T) {
+	u, backup := backedUp(t)
+	path := pathOf(u)
+	for name, content := range map[string]string{path: "damaged", path + "-journal": "left over"} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// In the way of the new file
+	if err := os.MkdirAll(filepath.Join(path+".restoring", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Restore(u, "-", bytes.NewReader(backup)); err == nil {
+		t.Fatal("restored")
+	}
+	for name, want := range map[string]string{path: "damaged", path + "-journal": "left over"} {
+		if got, err := os.ReadFile(name); err != nil || string(got) != want {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
+}
+
+// A database that is a link stays one.
+func TestRestoreReplacesADamagedDatabaseBehindALink(t *testing.T) {
+	u, backup := backedUp(t)
+	path := pathOf(u)
+	real := filepath.Join(t.TempDir(), "real.db")
+	if err := os.WriteFile(real, []byte("damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Remove(path), os.Symlink(real, path)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Restore(u, "-", bytes.NewReader(backup)); err != nil {
+		t.Fatal(err)
+	}
+	wantName(t, u, "Lena")
+	if to, err := os.Readlink(path); err != nil || to != real {
+		t.Errorf("link to %q, %v", to, err)
 	}
 }
 

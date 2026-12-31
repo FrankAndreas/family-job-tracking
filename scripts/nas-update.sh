@@ -964,7 +964,7 @@ roll_back() {
     fi
     docker_is_there || without_docker "$1"
     [ -z "$old_backend" ] || ! was_used \
-        || keep_everything "$1" "something was entered since the update began (the frontend's log shows it), which the backup from before doesn't have"
+        || keep_everything "$1" "$(why_used), which the backup from before doesn't have"
     log "$1: rolling back"
     # Not installed again the next night
     echo "$new_backend $new_frontend" > "$REFUSED"
@@ -990,24 +990,43 @@ roll_back() {
 }
 
 # True if something was written through the frontend, the only way in, since the backup: its log has a request that
-# changes something and was answered with success. Then the backup is no longer all there is
+# changes something and was answered with success. Then the backup is no longer all there is. So it is, too, when that
+# log can't be read: nobody knows then
 entries_since_backup() {
-    local cid since
+    local cid since codes
     [ -n "$old_backend" ] && [ -n "$backup" ] || return 1
     cid=$(container_of frontend) && [ -n "$cid" ] || return 1
     since=$(stat -c %Y "$backup" 2>/dev/null) || return 1
     docker logs --since "$since" "$cid" 2>/dev/null \
         | grep -E '"(POST|PUT|PATCH|DELETE) /api/[^"]*" 2[0-9][0-9] ' >/dev/null
+    codes=("${PIPESTATUS[@]}")
+    if [ "${codes[1]}" = 0 ]; then
+        note_used
+    elif [ "${codes[0]}" != 0 ]; then
+        log "The frontend's log can't be read (docker logs $PREFIX-frontend): whether something was entered since the backup is not known"
+        # If Docker is gone the next run asks again
+        ! docker_is_there || note "entered=unknown"
+        entered=unknown
+    else
+        return 1
+    fi
 }
 
 # Once seen, it is noted in the marker: a frontend that is made anew has an empty log, and the backend may not answer later
 note_used() {
-    [ -n "$entered" ] || note "entered=yes"
+    [ "$entered" = yes ] || note "entered=yes"
     entered=yes
+}
+why_used() {
+    if [ "$entered" = unknown ]; then
+        echo "something may have been entered since the update began (the frontend's log couldn't be read)"
+    else
+        echo "something was entered since the update began (the frontend's log shows it)"
+    fi
 }
 # True if the new version may have been used
 was_used() {
-    [ -n "$entered" ] || { entries_since_backup && note_used; }
+    [ -n "$entered" ] || entries_since_backup
 }
 
 # Nothing is undone, so that nothing is lost: all stays as it is, with its marker, and someone has to look
