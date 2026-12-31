@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"regexp"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,6 +33,9 @@ const CheckInterval = 15 * time.Minute
 
 // storeWithin is how long a cancelled send has to store its result, before the database is closed.
 const storeWithin = time.Second
+
+// betweenMails is the pause between two mails, for Resend's limit of requests a second.
+const betweenMails = 600 * time.Millisecond
 
 // Mail is one mail to send. Resend sends mails with the same Key only once within a day ("": each).
 type Mail struct {
@@ -56,12 +60,14 @@ type Service struct {
 	URL       string
 	Transport http.RoundTripper
 	Timeout   time.Duration
+	// Pause is how long to wait between two mails (0: 600 ms).
+	Pause time.Duration
 
 	once sync.Once
 	// sending holds a token while a reminder is read, sent and stored
 	sending chan struct{}
-	// unsaved is the result of a daily reminder that was sent but couldn't be stored; whoever holds sending may use it
-	unsaved *q.SetReminderSentParams
+	// unsaved is what a daily run did but couldn't store; whoever holds sending may use it
+	unsaved *outcome
 	// aborted ends what is being sent: the stop's time is over
 	aborted  context.Context
 	abort    context.CancelFunc
@@ -181,8 +187,56 @@ func failed(now time.Time, sendErr error) q.SetReminderFailedParams {
 		LastReminderError: sql.NullString{String: firstCharacters(sendErr.Error(), 500), Valid: true}}
 }
 
-// RunOnce sends today's digest if it is time and it has not been sent yet (run_once): "not_configured", "not_due",
-// "empty", "no_recipients", "sent" or "error". An error is the database's.
+// letter is one person's reminder.
+type letter struct {
+	user int64
+	name string
+	mail Mail
+}
+
+// outcome is what a daily run did.
+type outcome struct {
+	at   time.Time
+	sent []int64 // the users whose mail went out
+	// One of the two, or none when the app was stopped in between
+	failed *q.SetReminderFailedParams
+	done   *q.SetReminderSentParams
+}
+
+// letters are today's mails to those who haven't got theirs yet, and when the last of the others got theirs.
+func (s *Service) letters(ctx context.Context, tx *q.Queries, now time.Time, day string) (out []letter, sent stored.NullTime, wanted bool, err error) {
+	people, err := tx.ReminderRecipients(ctx)
+	if err != nil {
+		return nil, sent, false, err
+	}
+	for _, person := range people {
+		last := person.LastReminderSentAt
+		if last.Valid && localtime.Day(last.V.Time, s.Settings.Zone).Format("2006-01-02") == day {
+			if !sent.Valid || last.V.After(sent.V.Time) {
+				sent = last
+			}
+			continue
+		}
+		digest, err := BuildDigest(ctx, tx, now, s.Settings.Zone, last)
+		if err != nil {
+			return nil, sent, false, err
+		}
+		if digest.Empty() {
+			continue
+		}
+		mail := Mail{To: []string{person.Email.String}}
+		mail.Subject, mail.Text, mail.HTML = Render(digest, s.Settings.AppURL)
+		// A mail that went out without this app learning of it, as at a stop, is tried again: the key keeps it from
+		// going twice
+		mail.Key = dailyKey(day, mail)
+		out = append(out, letter{person.ID, person.Name, mail})
+	}
+	return out, sent, len(people) > 0, nil
+}
+
+// RunOnce sends today's digest if it is time, to each person their own mail, and only to those who haven't got it yet
+// (run_once): "not_configured", "not_due", "empty", "no_recipients", "sent" or "error" (for one of them at least). An
+// error is the database's, or that the app is stopping.
 func (s *Service) RunOnce(ctx context.Context) (string, error) {
 	if !s.Settings.RemindersConfigured() {
 		return "not_configured", nil
@@ -194,14 +248,14 @@ func (s *Service) RunOnce(ctx context.Context) (string, error) {
 	defer unlock()
 	// Only a stop ends what is begun here (Shutdown)
 	ctx = context.WithoutCancel(ctx)
-	if err := s.saveSent(ctx); err != nil {
+	if err := s.save(ctx); err != nil {
 		return "", err
 	}
 	// The time after the lock: whether it is due is decided now
 	now, zone := s.now(), s.Settings.Zone
 	today := sql.NullString{String: localtime.Day(now, zone).Format("2006-01-02"), Valid: true}
 	var result string
-	var mail Mail
+	var letters []letter
 	err = s.inTx(ctx, func(tx *q.Queries) error {
 		row, err := db.Settings(ctx, tx)
 		if err != nil {
@@ -211,46 +265,102 @@ func (s *Service) RunOnce(ctx context.Context) (string, error) {
 			result = "not_due"
 			return err
 		}
-		digest, err := BuildDigest(ctx, tx, now, zone)
-		if err != nil {
+		var sent stored.NullTime
+		var wanted bool
+		letters, sent, wanted, err = s.letters(ctx, tx, now, today.String)
+		if err != nil || len(letters) > 0 {
 			return err
 		}
-		if mail.To, err = Recipients(ctx, tx); err != nil {
-			return err
-		}
-		if digest.Empty() || len(mail.To) == 0 {
+		result = "empty"
+		if !wanted {
 			result = "no_recipients"
-			if digest.Empty() {
-				result = "empty"
-			}
-			return tx.SetReminderDate(ctx, today)
 		}
-		mail.Subject, mail.Text, mail.HTML = Render(digest, s.Settings.AppURL)
-		return nil
+		if sent.Valid {
+			// The rest of today's, whose mail failed, has nothing to get any more
+			return tx.SetReminderSent(ctx, q.SetReminderSentParams{LastReminderDate: today,
+				LastReminderAttemptAt: row.LastReminderAttemptAt, LastReminderSentAt: sent})
+		}
+		return tx.SetReminderDate(ctx, today)
 	})
 	if err != nil || result != "" {
 		return result, err
 	}
-	// A mail that went out without this app learning of it, as at a stop, is tried again: the key keeps it from going twice
-	mail.Key = dailyKey(today.String, mail)
-	sendErr := s.send(ctx, mail)
-	if sendErr != nil {
-		// Resend's reason may repeat an address
-		slog.Error("Sending the reminder failed", "error", address.ReplaceAllString(sendErr.Error(), "***"))
-		return "error", s.inTx(ctx, func(tx *q.Queries) error { return tx.SetReminderFailed(ctx, failed(now, sendErr)) })
-	}
-	s.unsaved = &q.SetReminderSentParams{
-		LastReminderDate: today, LastReminderAttemptAt: nullTime(now), LastReminderSentAt: nullTime(now),
-	}
-	return "sent", s.saveSent(ctx)
+	return s.deliver(ctx, letters, now, today)
 }
 
-// saveSent stores that a reminder was sent. Until that works no other one goes out: it would be the same again.
-func (s *Service) saveSent(ctx context.Context) error {
-	if s.unsaved == nil {
+// deliver sends the letters one after the other and stores what became of them. One that fails keeps no other back.
+func (s *Service) deliver(ctx context.Context, letters []letter, now time.Time, today sql.NullString) (string, error) {
+	out := &outcome{at: now}
+	var failures []string
+	stopped := false
+	for i, l := range letters {
+		if i > 0 {
+			s.pause()
+			if stopped = s.stopping.Load(); stopped {
+				break
+			}
+		}
+		if err := s.send(ctx, l.mail); err != nil {
+			// Resend's reason may repeat an address
+			slog.Error("Sending the reminder failed", "user", l.user, "error", address.ReplaceAllString(err.Error(), "***"))
+			failures = append(failures, "An "+l.name+": "+err.Error())
+			continue
+		}
+		out.sent = append(out.sent, l.user)
+	}
+	switch {
+	case len(failures) > 0:
+		params := failed(now, errors.New(strings.Join(failures, "; ")))
+		out.failed = &params
+	case !stopped:
+		out.done = &q.SetReminderSentParams{
+			LastReminderDate: today, LastReminderAttemptAt: nullTime(now), LastReminderSentAt: nullTime(now),
+		}
+	}
+	s.unsaved = out
+	err := s.save(ctx)
+	switch {
+	case len(failures) > 0:
+		return "error", err
+	case stopped:
+		return "", errors.Join(errStopping, err)
+	}
+	return "sent", err
+}
+
+// pause waits between two mails: Resend takes only a few a second.
+func (s *Service) pause() {
+	pause := s.Pause
+	if pause == 0 {
+		pause = betweenMails
+	}
+	select {
+	case <-time.After(pause):
+	case <-s.aborted.Done():
+	}
+}
+
+// save stores what the last daily run did. Until that works no other reminder goes out: it could be the same again.
+func (s *Service) save(ctx context.Context) error {
+	out := s.unsaved
+	if out == nil {
 		return nil
 	}
-	err := s.inTx(ctx, func(tx *q.Queries) error { return tx.SetReminderSent(ctx, *s.unsaved) })
+	err := s.inTx(ctx, func(tx *q.Queries) error {
+		for _, user := range out.sent {
+			err := tx.SetUserReminderSent(ctx, q.SetUserReminderSentParams{LastReminderSentAt: nullTime(out.at), ID: user})
+			if err != nil {
+				return err
+			}
+		}
+		if out.failed != nil {
+			return tx.SetReminderFailed(ctx, *out.failed)
+		}
+		if out.done != nil {
+			return tx.SetReminderSent(ctx, *out.done)
+		}
+		return nil
+	})
 	if err == nil {
 		s.unsaved = nil
 	}
@@ -282,7 +392,7 @@ func (s *Service) SendTest(ctx context.Context, user *auth.User) error {
 	now := s.now()
 	mail := Mail{To: []string{*user.Email}}
 	err = s.inTx(ctx, func(tx *q.Queries) error {
-		digest, err := BuildDigest(ctx, tx, now, s.Settings.Zone)
+		digest, err := BuildDigest(ctx, tx, now, s.Settings.Zone, stored.NullTime{})
 		if err != nil {
 			return err
 		}

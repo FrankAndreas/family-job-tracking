@@ -115,14 +115,15 @@ type Suggestion struct {
 }
 
 type User struct {
-	ID             int64
-	Name           string
-	IsAdmin        bool
-	Email          sql.NullString
-	WantsReminders bool
-	HubID          sql.NullInt64
-	IsActive       bool
-	EmailFromHub   bool
-	Theme          sql.NullString
-	CreatedAt      stored.Time
+	ID                 int64
+	Name               string
+	IsAdmin            bool
+	Email              sql.NullString
+	WantsReminders     bool
+	HubID              sql.NullInt64
+	IsActive           bool
+	EmailFromHub       bool
+	Theme              sql.NullString
+	CreatedAt          stored.Time
+	LastReminderSentAt stored.NullTime
 }

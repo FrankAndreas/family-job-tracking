@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,16 +51,28 @@ type outbox struct {
 	mu   sync.Mutex
 	sent []sent
 	fail bool
+	// refused is an address that no mail reaches
+	refused string
 }
 
 func (o *outbox) send(_ context.Context, mail reminders.Mail) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.fail {
+	if o.fail || slices.Contains(mail.To, o.refused) {
 		return errors.New("Resend 422: invalid from")
 	}
 	o.sent = append(o.sent, mail)
 	return nil
+}
+
+// to are the mails' recipients, those of one mail joined with a comma.
+func (o *outbox) to() (out []string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, mail := range o.sent {
+		out = append(out, strings.Join(mail.To, ","))
+	}
+	return out
 }
 
 func (o *outbox) count() int {
@@ -89,7 +102,8 @@ func (w *world) another() *reminders.Service {
 	settings.ResendAPIKey = "re_test"
 	settings.MailFrom = "Bewerbungen <bewerbungen@example.ch>"
 	settings.AppURL = "https://bewerbungen.example.ch"
-	return &reminders.Service{DB: w.DB, Settings: settings, Now: w.Clock.Now, Send: w.out.send}
+	return &reminders.Service{DB: w.DB, Settings: settings, Now: w.Clock.Now, Send: w.out.send,
+		Pause: time.Nanosecond}
 }
 
 func (w *world) run(at time.Time, want string) {
@@ -155,7 +169,7 @@ func (w *world) suggestion(url string, created time.Time, deadline, status, comp
 func (w *world) digest(now time.Time) (digest reminders.Digest) {
 	w.T.Helper()
 	err := db.InTx(w.T.Context(), w.DB, func(tx *q.Queries) (err error) {
-		digest, err = reminders.BuildDigest(w.T.Context(), tx, now, zurich)
+		digest, err = reminders.BuildDigest(w.T.Context(), tx, now, zurich, stored.NullTime{})
 		return err
 	})
 	if err != nil {
@@ -235,13 +249,16 @@ func TestRunOnceSendsOncePerDay(t *testing.T) {
 	w.application("Migros", 15, "sent", false)
 	w.run(morning, "not_due")
 	w.run(after, "sent")
-	first := w.out.sent[0]
-	if !reflect.DeepEqual(first.To, []string{"papa@example.ch", "sohn@example.ch"}) ||
-		first.From != "Bewerbungen <bewerbungen@example.ch>" {
-		t.Errorf("sent %+v", first)
+	// Each their own: nobody sees the others' addresses
+	if got := w.out.to(); !reflect.DeepEqual(got, []string{"papa@example.ch", "sohn@example.ch"}) {
+		t.Fatalf("sent to %q", got)
+	}
+	first, second := w.out.sent[0], w.out.sent[1]
+	if first.From != "Bewerbungen <bewerbungen@example.ch>" || first.Text != second.Text || first.Key == second.Key {
+		t.Errorf("sent %+v and %+v", first, second)
 	}
 	w.run(after.Add(time.Hour), "not_due")
-	if w.out.count() != 1 {
+	if w.out.count() != 2 {
 		t.Errorf("%d mails", w.out.count())
 	}
 	row := w.settings()
@@ -280,6 +297,93 @@ func TestFailureIsRecordedAndRetried(t *testing.T) {
 	w.run(after.Add(15*time.Minute), "sent")
 	if w.settings().LastReminderError.Valid {
 		t.Errorf("the error stays: %+v", w.settings())
+	}
+}
+
+// One address that fails keeps nobody else from their mail, and only that one is tried again, also after a restart and
+// when there is more to tell by then.
+func TestOnlyTheFailedRecipientIsRetried(t *testing.T) {
+	w := newWorld(t)
+	w.user("Mama", "mama@example.ch", true)
+	w.user("Papa", "papa@example.ch", true)
+	w.user("Sohn", "sohn@example.ch", true)
+	w.suggestion("https://jobs.ch/1", morning, "", "open", "Migros")
+	w.out.refused = "papa@example.ch"
+	w.run(after, "error")
+	if got := w.out.to(); !reflect.DeepEqual(got, []string{"mama@example.ch", "sohn@example.ch"}) {
+		t.Fatalf("sent to %q", got)
+	}
+	if row := w.settings(); row.LastReminderDate.Valid || row.LastReminderError.String != "An Papa: Resend 422: invalid from" {
+		t.Errorf("stored %+v", row)
+	}
+	w.suggestion("https://jobs.ch/2", after.Add(time.Minute), "", "open", "Coop")
+	w.service = w.another()
+	w.run(after.Add(15*time.Minute), "error")
+	if w.out.count() != 2 {
+		t.Fatalf("sent again to %q", w.out.to())
+	}
+	// The next day the others hear only of what is new to them, Papa of all
+	next := after.AddDate(0, 0, 1)
+	w.run(next, "error")
+	if got := w.out.sent[2:]; len(got) != 2 || strings.Contains(got[0].Text, "Migros") || !strings.Contains(got[0].Text, "Coop") {
+		t.Fatalf("the next day %+v", got)
+	}
+	w.out.refused = ""
+	w.run(next.Add(15*time.Minute), "sent")
+	last := w.out.sent[w.out.count()-1]
+	if w.out.count() != 5 || last.To[0] != "papa@example.ch" || !strings.Contains(last.Text, "Migros") || !strings.Contains(last.Text, "Coop") {
+		t.Errorf("then %q, last %+v", w.out.to(), last)
+	}
+	if row := w.settings(); row.LastReminderDate.String != "2026-10-16" || row.LastReminderError.Valid {
+		t.Errorf("stored %+v", row)
+	}
+}
+
+// The one whose mail failed doesn't want it any more: the day is done, and its error gone.
+func TestTheFailedRecipientLeaves(t *testing.T) {
+	w := newWorld(t)
+	w.user("Mama", "mama@example.ch", true)
+	w.user("Papa", "papa@example.ch", true)
+	w.application("Migros", 15, "sent", false)
+	w.out.refused = "papa@example.ch"
+	w.run(after, "error")
+	w.Exec("UPDATE users SET wants_reminders = 0 WHERE name = 'Papa'")
+	w.run(after.Add(15*time.Minute), "empty")
+	row := w.settings()
+	if w.out.count() != 1 || row.LastReminderDate.String != "2026-10-15" || row.LastReminderError.Valid ||
+		!row.LastReminderSentAt.V.Time.Equal(after) {
+		t.Errorf("%d mails, stored %+v", w.out.count(), row)
+	}
+}
+
+// Stopping between two mails: the first counts, the second goes out after the start.
+func TestStoppingBetweenTwoMails(t *testing.T) {
+	w, h := due(t)
+	w.user("Sohn", "sohn@example.ch", true)
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.service.RunOnce(context.Background())
+		done <- err
+	}()
+	wait(t, h.entered)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		w.service.Shutdown(context.Background())
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(h.release)
+	wait(t, stopped)
+	if err := wait(t, done); err == nil {
+		t.Error("no error")
+	}
+	if row := w.settings(); row.LastReminderDate.Valid || row.LastReminderError.Valid {
+		t.Errorf("stored %+v", row)
+	}
+	w.service = w.another()
+	w.run(after.Add(time.Minute), "sent")
+	if got := w.out.to(); !reflect.DeepEqual(got, []string{"sohn@example.ch"}) {
+		t.Errorf("after the start sent to %q", got)
 	}
 }
 
@@ -370,6 +474,7 @@ func TestADailyReminderHasItsKey(t *testing.T) {
 	w.application("Migros", 15, "sent", false)
 	again := func(at time.Time) string {
 		w.Exec("UPDATE settings SET last_reminder_date = NULL")
+		w.Exec("UPDATE users SET last_reminder_sent_at = NULL")
 		w.service = w.another()
 		w.run(at, "sent")
 		return w.out.sent[w.out.count()-1].Key
@@ -509,13 +614,15 @@ func TestDigestListsNewAndSoonDueSuggestions(t *testing.T) {
 	w.Exec("UPDATE settings SET last_reminder_sent_at = ?", at(after.AddDate(0, 0, -1)))
 	w.suggestion("https://jobs.ch/new", after.Add(-2*time.Hour), "", "open", "Neu AG")
 	w.suggestion("https://jobs.ch/old-soon", after.AddDate(0, 0, -5), "2026-10-20", "open", "")
+	w.suggestion("https://jobs.ch/new-soon", after.Add(-time.Hour), "2026-10-16", "open", "Morgen AG")
+	w.suggestion("https://jobs.ch/new-later", after.Add(-time.Hour), "2026-10-30", "open", "Später AG")
 	w.suggestion("https://jobs.ch/old-later", after.AddDate(0, 0, -5), "2026-10-30", "open", "")
 	w.suggestion("https://jobs.ch/old-passed", after.AddDate(0, 0, -5), "2026-10-14", "open", "")
 	w.suggestion("https://jobs.ch/declined", after.Add(-2*time.Hour), "", "declined", "")
 	digest := w.digest(after)
-	if !reflect.DeepEqual(labels(digest.NewSuggestions), []string{"Neu AG"}) ||
-		!reflect.DeepEqual(labels(digest.DeadlineSoon), []string{"jobs.ch"}) ||
-		digest.DeadlineSoon[0].Deadline.Format("2006-01-02") != "2026-10-20" || digest.Empty() {
+	if !reflect.DeepEqual(labels(digest.NewSuggestions), []string{"Neu AG", "Später AG"}) ||
+		!reflect.DeepEqual(labels(digest.DeadlineSoon), []string{"Morgen AG", "jobs.ch"}) ||
+		digest.DeadlineSoon[1].Deadline.Format("2006-01-02") != "2026-10-20" || digest.Empty() {
 		t.Errorf("%+v", digest)
 	}
 }
@@ -923,7 +1030,7 @@ func TestAStoredErrorIsCutByCharacters(t *testing.T) {
 		return errors.New(strings.Repeat("ü", 600))
 	}
 	w.run(after, "error")
-	if got := w.settings().LastReminderError.String; got != strings.Repeat("ü", 500) {
+	if got := w.settings().LastReminderError.String; got != "An Papa: "+strings.Repeat("ü", 491) {
 		t.Errorf("%d bytes", len(got))
 	}
 }

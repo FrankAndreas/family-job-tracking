@@ -50,8 +50,9 @@ func columns(list string) []Column {
 	return out
 }
 
-// LeftOut are the login secrets of the days before the family hub, which stay out of the export.
-var LeftOut = map[string]bool{"pin_hash": true, "failed_logins": true, "locked_until": true}
+// LeftOut stay out of the export: the login secrets of the days before the family hub, and when somebody got their last
+// reminder, which only the app itself needs.
+var LeftOut = map[string]bool{"pin_hash": true, "failed_logins": true, "locked_until": true, "last_reminder_sent_at": true}
 
 // Tables are export.TABLES with their columns; "?" marks a truth value, "@" a time. Settings aren't among them.
 var Tables = []Table{

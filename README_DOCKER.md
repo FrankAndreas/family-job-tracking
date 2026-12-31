@@ -253,11 +253,12 @@ A mail forwarded by hand comes from you instead and lands in the Posteingang.
    - an admin sets **Nachfragen nach (Tagen)** (default 10) and **Erinnerung um** (default 07:00)
    - press **Test-Erinnerung senden** on the **Erinnerungen** card
 
-Once a day, after the set time, one e-mail goes to everyone who opted in. It lists the applications
-with no news for longer than the follow-up period, and the number of unassigned inbox mails. If a
+Once a day, after the set time, everyone who opted in gets their own e-mail. It lists the applications
+with no news for longer than the follow-up period, new suggestions and those whose deadline is within
+7 days, and the number of unassigned inbox mails. If a
 company asks for patience, set **Nachfassen erst ab** on the application's page: until that day it is not due. Nothing
-is sent on days without anything due. If sending fails, the card turns red with the error and the
-app retries every 15 minutes.
+is sent on days without anything due. If sending to someone fails, the card turns red with their name and
+the error, and the app retries every 15 minutes, only for them.
 
 ## Automatic updates
 

@@ -131,6 +131,9 @@ func TestFreshSchemaMatchesPython(t *testing.T) {
 		if strings.HasPrefix(s, "CREATE TABLE applications ") {
 			want[i] = strings.Replace(s, "created_by INTEGER,", "created_by INTEGER,\n\tsnoozed_until DATE,", 1)
 		}
+		if strings.HasPrefix(s, "CREATE TABLE users ") {
+			want[i] = strings.Replace(s, "created_at DATETIME NOT NULL,", "created_at DATETIME NOT NULL,\n\tlast_reminder_sent_at DATETIME,", 1)
+		}
 	}
 	if got := statements(t, conn); !slices.Equal(got, want) {
 		t.Errorf("schema differs from Python's\ngot:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -163,7 +166,7 @@ func TestOpensAnUpgradedDatabase(t *testing.T) {
 }
 
 // A database of before the snooze gets its column at the start, and keeps its applications.
-func TestSetupAddsTheSnooze(t *testing.T) {
+func TestSetupAddsTheAddedColumns(t *testing.T) {
 	conn := opened(t)
 	for _, s := range python(t, "fresh") {
 		exec(t, conn, s)
@@ -177,6 +180,9 @@ func TestSetupAddsTheSnooze(t *testing.T) {
 		}
 		if n := count(t, conn, "applications WHERE company = 'Migros' AND snoozed_until IS NULL"); n != 1 {
 			t.Errorf("%d applications", n)
+		}
+		if n := count(t, conn, "pragma_table_info('users') WHERE name = 'last_reminder_sent_at'"); n != 1 {
+			t.Errorf("%d columns for the last reminder", n)
 		}
 	}
 }
