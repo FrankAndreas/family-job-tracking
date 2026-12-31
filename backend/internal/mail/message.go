@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/frankandreas/family-job-tracking/backend/internal/pytext"
 )
@@ -511,14 +512,11 @@ func (p *Part) Payload() []byte {
 	return p.payload
 }
 
-// Content is get_content of a text part: its charset, ASCII without one. An unknown charset fails.
+// Content is the text of a text part in its charset, ASCII without one. Of a charset nobody knows it is read as UTF-8 if
+// it is that, else as Windows-1252, like most such mails: some wrong letters are better than a mail nobody can read.
 func (p *Part) Content() string {
 	charset := "ascii"
 	if v, ok := p.param("Content-Type", "charset"); ok {
-		if v.extended {
-			// get_text_content hands the three parts to decode() as they are
-			fail("TypeError: decode() argument 'encoding' must be str, not tuple")
-		}
 		charset = v.value
 	}
 	payload := p.Payload()
@@ -526,13 +524,13 @@ func (p *Part) Content() string {
 	if len(payload) == 0 {
 		return ""
 	}
-	if strings.IndexByte(charset, 0) >= 0 {
-		fail("ValueError: embedded null character")
+	if text, ok := decode(payload, charset, false); ok {
+		return text
 	}
-	text, ok := decode(payload, charset, false)
-	if !ok {
-		fail("LookupError: unknown encoding: %.100s", charset)
+	if utf8.Valid(payload) {
+		return string(payload)
 	}
+	text, _ := decode(payload, "cp1252", false)
 	return text
 }
 

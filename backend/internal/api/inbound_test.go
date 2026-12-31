@@ -5,6 +5,7 @@ package api_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -306,6 +307,20 @@ func TestBrokenMailIsKeptAndReported(t *testing.T) {
 	wantRows(t, w, "settings WHERE last_inbound_error IS NULL", 1)
 }
 
+// A charset nobody knows: the mail is read as UTF-8, else as Windows-1252, and goes where it belongs.
+func TestMailInAnUnknownCharset(t *testing.T) {
+	w, headers, _ := mailWorld(t)
+	app := w.CreateApplication(headers, "Migros", nil)
+	for i, body := range []string{"Gr\u00fcezi", "Gr\xfcezi"} {
+		raw := fmt.Sprintf("From: hr@migros.ch\r\nTo: bewerbungen+%v@example.ch\r\nSubject: Einladung\r\n"+
+			"Message-ID: <%d@migros.ch>\r\nContent-Type: text/plain; charset=x-unbekannt\r\n\r\n%s\r\n", app["mail_tag"], i, body)
+		if got := wantStatus(t, w.PostMail([]byte(raw), ""), "stored"); got["application_id"] != app["id"] {
+			t.Errorf("%v", got)
+		}
+	}
+	wantRows(t, w, "emails WHERE body_text = 'Gr\u00fcezi' AND parse_error IS NULL AND subject = 'Einladung'", 2)
+}
+
 func TestMailWithoutDateUsesArrivalTime(t *testing.T) {
 	w, _, _ := mailWorld(t)
 	before := time.Now().UTC().Add(-time.Second)
@@ -580,7 +595,7 @@ func TestMailOfAnApplicationThatCannotBeStored(t *testing.T) {
 func TestLogOfAnUnreadableMailNamesNothingOfIt(t *testing.T) {
 	log := logged(t)
 	w, _, _ := mailWorld(t)
-	raw := strings.Replace(apitest.BrokenMail, "x-unbekannt", "x-geheim@example.ch", 1)
+	raw := strings.Replace(apitest.BrokenMail, "Frau", "geheim", 1)
 	wantStatus(t, w.PostMail([]byte(raw), ""), "stored")
 	if !strings.Contains(log.String(), "unreadable") {
 		t.Errorf("not logged: %q", log)

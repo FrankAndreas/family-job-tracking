@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/frankandreas/family-job-tracking/backend/internal/db/q"
 	"github.com/frankandreas/family-job-tracking/backend/internal/db/stored"
@@ -24,11 +26,18 @@ const Tag = "vorschlag"
 
 const maxMailLinks = 10
 
+// How much is looked at, so a hostile mail takes no time: far more than the ten links read of a mail, and than the 500
+// characters a link may have.
+const (
+	maxLinkBytes = 4000
+	maxSchemes   = 1000 // of a text
+)
+
 // space is Python's \s of a str.
 const space = `\t-\r\x1c- \x85\xa0\p{Z}`
 
 var (
-	link          = regexp.MustCompile(`(?i)https?://[^` + space + `<>"'()\[\]]+`)
+	scheme        = regexp.MustCompile(`(?i)https?://`)
 	forwardPrefix = regexp.MustCompile(`(?i)^[` + space + `]*((fwd?|wg)[` + space + `]*:[` + space + `]*)+`)
 )
 
@@ -128,17 +137,60 @@ func FindDuplicates(ctx context.Context, tx *q.Queries, link string, exclude int
 	return found, nil
 }
 
-// ExtractLinks are the http(s) links in the texts, in order, without repeats; trailing punctuation is not part of a
-// link.
+// linkEnd is where a link ends whose part after "https://" starts text: before a space, a quote or an angle or square
+// bracket, before a round bracket whose other half isn't in the link, and before punctuation at its end. An apostrophe
+// belongs to it only inside a word.
+func linkEnd(text string) int {
+	end := min(len(text), maxLinkBytes)
+	var open []int
+	var before rune
+scan:
+	for i, c := range text[:end] {
+		switch {
+		case pytext.IsSpace(c) || strings.ContainsRune(`<>"[]`, c):
+			end = i
+			break scan
+		case c == '\'':
+			after, _ := utf8.DecodeRuneInString(text[i+1:])
+			if !inWord(before) || !inWord(after) {
+				end = i
+				break scan
+			}
+		case c == '(':
+			open = append(open, i)
+		case c == ')':
+			if len(open) == 0 {
+				end = i
+				break scan
+			}
+			open = open[:len(open)-1]
+		}
+		before = c
+	}
+	if len(open) > 0 {
+		end = open[0]
+	}
+	return len(strings.TrimRight(text[:end], ".,;:!?"))
+}
+
+func inWord(c rune) bool { return unicode.IsLetter(c) || unicode.IsDigit(c) }
+
+// ExtractLinks are the http(s) links in the texts, in order, without repeats.
 func ExtractLinks(texts ...string) []string {
 	links := []string{}
 	seen := map[string]bool{}
 	for _, text := range texts {
-		for _, match := range link.FindAllString(text, -1) {
-			if found := strings.TrimRight(match, ".,;:!?"); !seen[found] {
+		for range maxSchemes {
+			at := scheme.FindStringIndex(text)
+			if at == nil {
+				break
+			}
+			end := at[1] + linkEnd(text[at[1]:])
+			if found := text[at[0]:end]; end > at[1] && !seen[found] {
 				seen[found] = true
 				links = append(links, found)
 			}
+			text = text[end:]
 		}
 	}
 	return links

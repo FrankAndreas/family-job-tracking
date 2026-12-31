@@ -163,10 +163,10 @@
     {"in": "[https://a.ch/x](https://b.ch/y)", "out": ["https://a.ch/x", "https://b.ch/y"]},
     {"in": "https://a.ch/x...!?;:,", "out": ["https://a.ch/x"]},
     {"in": "https://a.ch/x\u00a0https://b.ch\u2003c https://c.ch\u001cd", "out": ["https://a.ch/x", "https://b.ch", "https://c.ch"]},
-    {"in": "https:// http://. https://.,", "out": ["http://", "https://"]},
+    {"in": "https:// http://. https://.,", "out": []},
     {"in": "http://a.ch/http://b.ch", "out": ["http://a.ch/http://b.ch"]},
     {"in": "xhttps://a.ch/{y}|z^`", "out": ["https://a.ch/{y}|z^`"]},
-    {"in": "https://a.ch/a_(b)", "out": ["https://a.ch/a_"]},
+    {"in": "https://a.ch/a_(b)", "out": ["https://a.ch/a_(b)"]},
     {"in": "http\u017f://a.ch/x htTps://b.ch", "out": ["http\u017f://a.ch/x", "htTps://b.ch"]},
     {"in": "https://a.ch/\u00fc?q=1&r=2#f\nhttps://a.ch/\u00fc?q=1&r=2#f", "out": ["https://a.ch/\u00fc?q=1&r=2#f"]},
     {"in": "https://a.ch/x\u200by\u000bz https://a.ch/x\u0085w", "out": ["https://a.ch/x\u200by", "https://a.ch/x"]}
