@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { DETAIL, LENA, mockApi } from './api';
+import { DASHBOARD, DETAIL, LENA, mockApi } from './api';
 
 // Accessibility review 2026-11-08: axe finds nothing on any page or state, so a change that breaks a label, a contrast
 // or a heading fails here
@@ -44,6 +44,31 @@ test('application', async ({ page }) => {
     await page.getByRole('button', { name: 'bearbeiten' }).first().click();
     await page.getByRole('button', { name: '+ Ereignis' }).click();
     await noViolations(page, 'editing an event, and the new event form');
+});
+
+test('open suggestions on the overview', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('link', { name: '2 Fristen in den nächsten 7 Tagen' })).toBeVisible();
+    await page.getByRole('link', { name: '3 offene Vorschläge' }).click();
+    await expect(page).toHaveURL('/vorschlaege');
+    // None: no empty tiles
+    await page.route('**/api/dashboard', (route) => route.fulfill({ json: { ...DASHBOARD, suggestion_count: 0, deadline_soon_count: 0 } }));
+    await page.goto('/');
+    await expect(page.getByText('Nachfragen fällig')).toBeVisible();
+    await expect(page.getByRole('link', { name: /offene Vorschläge|Fristen/ })).toHaveCount(0);
+});
+
+// After "Bewerben": what to do next, until the application is sent
+test('a new application says how to send it', async ({ page }) => {
+    const hint = page.getByText('Schick deine Bewerbung und setz diese Adresse in BCC');
+    await page.goto('/bewerbungen/1');
+    await expect(page.getByRole('heading', { level: 1, name: 'Muster Elektro AG' })).toBeVisible();
+    await expect(hint).toHaveCount(0);
+    await page.route('**/api/applications/1', (route) =>
+        route.fulfill({ json: { ...DETAIL, status: 'draft', due: false, last_event_type: null, last_event_at: null, days_since_last: null, events: [] } }));
+    await page.reload();
+    await expect(hint).toBeVisible();
+    await noViolations(page, 'application not sent yet');
 });
 
 // Asked to wait: no reminder before the day, until it is taken back

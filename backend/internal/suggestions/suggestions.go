@@ -77,6 +77,14 @@ func NormalizeURL(raw string) string {
 	}.Unsplit()
 }
 
+// soonDays is how near a deadline is worth a line in the reminder and a tile on the overview.
+const soonDays = 7
+
+// DeadlineSoon says whether the deadline is today or in the next days. Both are dates at midnight UTC.
+func DeadlineSoon(deadline, today time.Time) bool {
+	return !deadline.Before(today) && !deadline.After(today.AddDate(0, 0, soonDays))
+}
+
 // Label is "Company – position", either one alone, or the link's host if both are empty.
 func Label(company, position, link string) string {
 	if text := join(company, position); text != "" {

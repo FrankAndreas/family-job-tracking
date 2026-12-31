@@ -55,6 +55,12 @@ export const CHANNEL_LABELS: Record<Channel, string> = {
     other: 'Andere',
 };
 
+// Today here, YYYY-MM-DD: toISOString() has the day in UTC, which is yesterday until 1 or 2 in the morning
+export function today(): string {
+    const now = new Date();
+    return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+}
+
 export function formatDate(iso: string | null): string {
     return iso ? new Date(iso).toLocaleDateString('de-CH') : '–';
 }

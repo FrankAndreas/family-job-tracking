@@ -98,6 +98,25 @@ export default function Overview() {
                 ))}
             </div>
 
+            {dashboard && dashboard.suggestion_count > 0 && (
+                <div className="grid grid-cols-2 gap-3">
+                    <Link to="/vorschlaege" className={`${CARD} hover:border-line-strong`}>
+                        <div className="text-3xl font-bold">{dashboard.suggestion_count}</div>{' '}
+                        <div className="text-sm text-muted">
+                            {dashboard.suggestion_count === 1 ? 'offener Vorschlag' : 'offene Vorschläge'}
+                        </div>
+                    </Link>
+                    {dashboard.deadline_soon_count > 0 && (
+                        <Link to="/vorschlaege" className={`${CARD} border-warning/60 hover:border-warning`}>
+                            <div className="text-3xl font-bold text-warning">{dashboard.deadline_soon_count}</div>{' '}
+                            <div className="text-sm text-muted">
+                                {dashboard.deadline_soon_count === 1 ? 'Frist' : 'Fristen'} in den nächsten 7 Tagen
+                            </div>
+                        </Link>
+                    )}
+                </div>
+            )}
+
             {dashboard && dashboard.due.length > 0 && (
                 <section className={`${CARD} border-warning/60`}>
                     <h2 className="mb-2 font-bold text-warning">Nachfragen fällig</h2>

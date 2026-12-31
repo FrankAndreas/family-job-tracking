@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import api, { downloadFile, errorMessage } from '../api';
 import DocumentRow from '../components/DocumentRow';
-import { CATEGORY_LABELS, CATEGORY_ORDER, formatSize } from '../labels';
+import { CATEGORY_LABELS, CATEGORY_ORDER, formatSize, today } from '../labels';
 import { useToast } from '../ToastContext';
 import type { AppDocument, DocumentCategory, DossierPreview } from '../types';
 import { BUTTON, CARD, INPUT } from '../ui';
@@ -69,8 +69,7 @@ export default function Documents() {
     const download = async () => {
         setBuilding(true);
         try {
-            const today = new Date().toISOString().slice(0, 10);
-            await downloadFile('/api/documents/dossier.pdf', `Bewerbungsdossier_${today}.pdf`);
+            await downloadFile('/api/documents/dossier.pdf', `Bewerbungsdossier_${today()}.pdf`);
         } catch (e) {
             toast(errorMessage(e, 'Dossier konnte nicht erstellt werden'));
         } finally {

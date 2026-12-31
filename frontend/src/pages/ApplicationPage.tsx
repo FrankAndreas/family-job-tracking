@@ -117,6 +117,12 @@ export default function ApplicationPage() {
                     <button type="button" onClick={copyAddress} className="ml-auto text-accent hover:underline">
                         Kopieren
                     </button>
+                    {application.status === 'draft' && !application.archived && (
+                        <p className="w-full">
+                            Schick deine Bewerbung und setz diese Adresse in BCC: Dann steht sie hier im Verlauf, und die
+                            App erinnert dich ans Nachfassen.
+                        </p>
+                    )}
                     {user && !user.email && (
                         <p className="w-full text-warning">
                             Deine E-Mail-Adresse fehlt: Mails von dir zählen sonst als erhalten statt gesendet.{' '}

@@ -89,6 +89,7 @@ export interface Dashboard {
     due: ApplicationSummary[];
     inbox_count: number;
     suggestion_count: number;
+    deadline_soon_count: number; // of the open suggestions, within 7 days
 }
 
 export interface InboxItem extends EmailItem {

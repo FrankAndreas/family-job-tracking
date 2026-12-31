@@ -70,11 +70,12 @@ export const DETAIL: ApplicationDetail = {
     ],
 };
 
-const DASHBOARD: Dashboard = {
+export const DASHBOARD: Dashboard = {
     counts: { draft: 0, open: 1, in_contact: 1, closed_offer: 1, closed_rejection: 1, closed_withdrawn: 0 },
     due: [SUMMARY],
     inbox_count: 1,
-    suggestion_count: 1,
+    suggestion_count: 3,
+    deadline_soon_count: 2,
 };
 
 // One integration with an error: the navigation's red dot
