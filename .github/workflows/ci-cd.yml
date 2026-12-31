@@ -29,10 +29,7 @@ jobs:
         include:
           # Registry paths must be lowercase; change these if the repository moves
           - component: backend
-            # One build under two names: backend-go is what installations from December 2026 name, until a later change
-            image: |
-              ghcr.io/frankandreas/family-job-tracking/backend
-              ghcr.io/frankandreas/family-job-tracking/backend-go
+            image: ghcr.io/frankandreas/family-job-tracking/backend
           - component: frontend
             image: ghcr.io/frankandreas/family-job-tracking/frontend
     steps:
