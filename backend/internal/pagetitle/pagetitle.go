@@ -112,7 +112,7 @@ func (f *Fetcher) fetch(ctx context.Context, url string) (*string, error) {
 		if answer.status != http.StatusOK || !isHTML(answer.contentType) {
 			return nil, nil
 		}
-		return ExtractTitle(Decode(answer.body, charsetOf(answer.contentType))), nil
+		return ExtractTitle(Decode(answer.body, charsetOf(answer.contentType, answer.body))), nil
 	}
 	return nil, nil
 }

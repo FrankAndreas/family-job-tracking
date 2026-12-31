@@ -73,6 +73,38 @@ func TestTitleInLatin1(t *testing.T) {
 	}
 }
 
+// Without a charset in the Content-Type the page's own counts, as browsers read it: only near the start, and Latin-1 is
+// Windows-1252.
+func TestTitleInTheCharsetThePageNames(t *testing.T) {
+	const want = "Bäcker/in – Zürich"
+	latin, err := charmap.Windows1252.NewEncoder().String("<title>" + want + "</title>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	utf8 := "<title>" + want + "</title>"
+	for name, c := range map[string]struct{ contentType, body, want string }{
+		"meta charset":           {"text/html", `<html><head><meta charset="iso-8859-1">` + latin, want},
+		"meta charset unquoted":  {"text/html", `<META CHARSET=windows-1252>` + latin, want},
+		"http-equiv":             {"text/html", `<meta http-equiv="Content-Type" content="text/html; charset=ISO-8859-1" />` + latin, want},
+		"http-equiv other order": {"text/html", `<meta content='text/html;charset="iso-8859-1"' http-equiv=content-type>` + latin, want},
+		"the header wins":        {"text/html; charset=utf-8", `<meta charset="iso-8859-1">` + utf8, want},
+		"in a comment":           {"text/html", `<!-- <meta charset="iso-8859-1"> -->` + utf8, want},
+		"another meta":           {"text/html", `<meta name="x" content="charset=iso-8859-1">` + utf8, want},
+		"utf-16 can't be true":   {"text/html", `<meta charset="utf-16">` + utf8, want},
+		"unknown":                {"text/html", `<meta charset="x-bogus">` + utf8, want},
+		"a byte order mark":      {"text/html", "\ufeff" + `<meta charset="iso-8859-1">` + utf8, want},
+		"far from the start":     {"text/html", strings.Repeat(" ", 5000) + `<meta charset="iso-8859-1">` + utf8, want},
+		"after an empty charset": {"text/html; charset=", `<meta charset="iso-8859-1">` + latin, want},
+		"none":                   {"text/html", utf8, want},
+	} {
+		web := fakeweb.New(t)
+		web.Pages[at("yousty.ch", "/")] = fakeweb.Page{Status: 200, ContentType: c.contentType, Body: []byte(c.body)}
+		if got := title(web.Fetcher(), "http://yousty.ch"); got != c.want {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
 func TestTitleIsCutTo200Characters(t *testing.T) {
 	web := fakeweb.New(t)
 	web.Pages[at("yousty.ch", "/")] = html("<title>" + strings.Repeat("ü", 300) + "</title>")

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -49,6 +50,14 @@ type Result struct {
 	ApplicationID *int64
 	// Of a suggestion mail, also one that is stored
 	SuggestionIDs []int64
+	// Of a suggestion mail that made none, the first time it is delivered
+	Known *Known
+}
+
+// Known is what to tell the sender of a mail whose links are all known.
+type Known struct {
+	To, MessageID string
+	Links         []suggestions.KnownLink
 }
 
 // Service takes mails in and moves them. Its methods must be the only ones that move a mail's files.
@@ -60,6 +69,9 @@ type Service struct {
 	Zone *time.Location
 
 	mu sync.Mutex
+	// suggested are the Message-IDs of the suggestion mails of the last day, which aren't stored: the same mail comes
+	// once for each address, or again
+	suggested map[string]time.Time
 	// Stand-ins of the tests: the mail reader, and a moment between a mail's files and its rows
 	read    func([]byte, string, *time.Location) (*mailparse.Mail, error)
 	written func()
@@ -148,7 +160,7 @@ func (s *Service) Process(ctx context.Context, raw []byte, envelopeTo string) (r
 	// All that reads the text, before the database is held
 	if _, ok := mailparse.FindTag(mail.Recipients, func(tag string) bool { return tag == suggestions.Tag }); ok {
 		in.toSuggestions = true
-		in.links = suggestions.ExtractLinks(append([]string{mail.Body}, mail.HTMLLinks...)...)
+		in.links = suggestions.LinksOfMail(mail.Body, mail.HTMLLinks, mail.SignatureLinks)
 	}
 	if isForward(mail.Subject) {
 		in.forward, in.original = true, forwardedSender(mail.Body)
@@ -156,10 +168,25 @@ func (s *Service) Process(ctx context.Context, raw []byte, envelopeTo string) (r
 	// Again only when the application found was deleted meanwhile, then without it
 	for {
 		result, err = s.attempt(ctx, in, now)
-		if !errors.Is(err, errGone) {
-			return result, err
+		if errors.Is(err, errGone) {
+			continue
 		}
+		if err == nil && result.Status == Suggested && s.again(mail.MessageID, now) {
+			result.Known = nil
+		}
+		return result, err
 	}
+}
+
+// again notes a suggestion mail and says whether it came before, within a day.
+func (s *Service) again(messageID string, now time.Time) bool {
+	maps.DeleteFunc(s.suggested, func(_ string, at time.Time) bool { return now.Sub(at) > 24*time.Hour })
+	_, before := s.suggested[messageID]
+	if s.suggested == nil {
+		s.suggested = map[string]time.Time{}
+	}
+	s.suggested[messageID] = now
+	return before
 }
 
 type incoming struct {
@@ -320,7 +347,16 @@ func look(ctx context.Context, tx *q.Queries, in incoming, now time.Time) (resul
 			if err != nil {
 				return result, p, err
 			}
-			return Result{Status: Suggested, SuggestionIDs: ids}, p, setInbound(ctx, tx, now, sql.NullString{})
+			result = Result{Status: Suggested, SuggestionIDs: ids}
+			// Stored for an application before, it may have made its suggestions then
+			if len(ids) == 0 && known == 0 {
+				links, err := suggestions.KnownLinks(ctx, tx, in.links)
+				if err != nil {
+					return Result{}, p, err
+				}
+				result.Known = &Known{To: sender.Email.String, MessageID: mail.MessageID, Links: links}
+			}
+			return result, p, setInbound(ctx, tx, now, sql.NullString{})
 		}
 		// From someone else, or forged: keep it like any other mail
 	}

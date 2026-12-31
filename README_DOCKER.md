@@ -117,6 +117,9 @@ addresses). Everything else lands in the **Posteingang**, with a suggestion wher
 
 Links mailed to `bewerbungen+vorschlag@<domain>` from a user's saved address become suggestions on
 the page **Vorschläge** (one per link, at most 10 per mail). This needs no extra Email Routing rule.
+Links in a signature don't count; a site's home page and profiles (Instagram, LinkedIn, …) count only when
+the mail has no other link. If all links were suggested before, the sender gets a short answer (through Resend,
+if it is set up).
 A mail that also goes to an application's address lands in that timeline as well.
 From any other sender, or without a link, the mail lands in the Posteingang. So does a mail whose sender
 Cloudflare could not confirm, because anyone can write a family member's address into `From`: the first

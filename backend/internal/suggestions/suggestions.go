@@ -224,7 +224,7 @@ func CreateFromMail(ctx context.Context, tx *q.Queries, userID int64, links []st
 	var created []q.InsertSuggestionParams
 	for _, link := range links[:min(len(links), maxMailLinks)] {
 		key := NormalizeURL(link)
-		if known[key] || pytext.Len(link) > 500 {
+		if known[key] || pytext.Len(link) > maxLinkLength {
 			continue
 		}
 		known[key] = true
