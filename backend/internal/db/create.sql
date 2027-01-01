@@ -11,6 +11,7 @@ CREATE TABLE users (
 	theme VARCHAR(20),
 	created_at DATETIME NOT NULL,
 	last_reminder_sent_at DATETIME,
+	calendar_token VARCHAR(43),
 	UNIQUE (name),
 	UNIQUE (hub_id)
 );

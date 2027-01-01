@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { downloadFile, errorMessage } from '../api';
 import { useAuth } from '../AuthContext';
 import AppSettingsForm from '../components/settings/AppSettingsForm';
+import CalendarCard from '../components/settings/CalendarCard';
 import IntegrationCards from '../components/settings/IntegrationCards';
 import MyAccount from '../components/settings/MyAccount';
 import UserManager from '../components/settings/UserManager';
@@ -32,6 +33,7 @@ export default function SettingsPage() {
         <div className="space-y-6">
             <h1 className="text-2xl font-bold">Einstellungen</h1>
             <MyAccount />
+            <CalendarCard />
             <IntegrationCards key={integrationsVersion} />
             {user?.is_admin && (
                 <>

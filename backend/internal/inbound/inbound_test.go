@@ -125,7 +125,7 @@ func TestApplicationDeletedWhileItsMailArrives(t *testing.T) {
 			if result.Status != Stored || result.ApplicationID != nil {
 				t.Errorf("%+v", result)
 			}
-			want := []string{"_posteingang/2026-" + time.Now().Format("01-02") + "_migros-ch_mail-Einladung.eml"}
+			want := []string{"_posteingang/" + time.Now().Format("2006-01-02") + "_migros-ch_mail-Einladung.eml"}
 			if got := onDisk(t, s); !slices.Equal(got, want) {
 				t.Errorf("%v, want %v", got, want)
 			}

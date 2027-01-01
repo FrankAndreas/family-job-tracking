@@ -111,6 +111,33 @@ Never publish step 1 without step 2: the Access application for people is what k
 refuses everyone (no Cloudflare login), but the page and its login screen are open to anyone. The worker's own Access
 application (path `api/inbound`, service token) stays as it is.
 
+## Interviews and trial days in the phone's calendar
+
+Under **Einstellungen → Termine im Kalender** each person makes a secret link and subscribes to it. At home that works as
+it is, for a phone in the home network. Away from home calendar apps can't get through Cloudflare's login, so the path of
+these links needs an exception:
+
+1. **Access controls → Applications → Create new application → Public DNS**: name `family-jobs-calendar`, subdomain
+   `bewerbungen`, your domain, **path `api/calendar`** (exactly this: an empty path would open the whole app).
+2. Give it a policy with the action **Bypass** that includes **Everyone**.
+3. Check it, from anywhere. The first must say `404` (let through, but no such link), the second must not say `200`
+   (Cloudflare's login):
+   ```bash
+   curl -s -o /dev/null -w "%{http_code}\n" https://bewerbungen.<domain>/api/calendar/x.ics
+   curl -s -o /dev/null -w "%{http_code}\n" https://bewerbungen.<domain>/api/me
+   ```
+4. Open the app at `https://bewerbungen.<domain>` and subscribe from there. A link made at home has the address at home;
+   the same link opened from outside has the other.
+
+Whoever has a link sees the company, kind, place and time of the appointments, without logging in: no notes, contacts or
+e-mails. **Neuer Link** or **Ausschalten** ends the old one at once. The links' secrets are in the database and so in the
+backups, but not in the export or nginx's log. The calendar app decides how often it asks: an iPhone as set under its
+calendar accounts, Google about once a day, so a new appointment can take that long. Archived applications are left
+out, and so is what would come after a rejection or a withdrawal.
+
+A [second instance](#a-second-separate-instance) has only `api/inbound` in the tunnel: for its calendar add a route and an
+Access application with the path `api/calendar` there, too, and put the outside address into the link by hand.
+
 ## Incoming e-mails (Cloudflare Email Worker)
 
 Each application has its own address `bewerbungen+<tag>@<domain>`. A mail sent, CC'd, BCC'd or

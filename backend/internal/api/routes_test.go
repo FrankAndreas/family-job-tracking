@@ -24,6 +24,9 @@ var openRoutes = []string{"GET /health", "GET /openapi.json", "GET /api/hub"}
 // inboundRoute has no login either, but a secret of its own: without one configured it answers 503.
 const inboundRoute = "POST /api/inbound"
 
+// calendarRoute has the secret in its path: any other is not found.
+const calendarRoute = "GET /api/calendar/{file}"
+
 var parameter = regexp.MustCompile(`\{[^}$]+\}`)
 
 func TestRoutesWithoutALogin(t *testing.T) {
@@ -40,12 +43,15 @@ func TestRoutesWithoutALogin(t *testing.T) {
 			want = http.StatusOK
 		case route == inboundRoute:
 			want = http.StatusServiceUnavailable
+		case route == calendarRoute:
+			want = http.StatusNotFound
 		}
 		if rec.Code != want {
 			t.Errorf("%s answers %d without a login", route, rec.Code)
 		}
 	}
-	for _, want := range append(openRoutes, inboundRoute, "GET /api/inbox", "POST /api/inbox/{email_id}/assign",
+	for _, want := range append(openRoutes, inboundRoute, calendarRoute, "GET /api/me/calendar", "POST /api/me/calendar",
+		"DELETE /api/me/calendar", "GET /api/inbox", "POST /api/inbox/{email_id}/assign",
 		"POST /api/inbox/{email_id}/create-application", "POST /api/inbox/{email_id}/dismiss",
 		"GET /api/emails/{email_id}", "GET /api/emails/{email_id}/raw", "GET /api/me", "PATCH /api/me", "GET /api/users", "GET /api/users/removed",
 		"PATCH /api/users/{user_id}", "DELETE /api/users/{user_id}", "GET /api/applications", "POST /api/applications",

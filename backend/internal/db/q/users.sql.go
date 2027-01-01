@@ -12,8 +12,19 @@ import (
 	"github.com/frankandreas/family-job-tracking/backend/internal/db/stored"
 )
 
+const activeUserByCalendarToken = `-- name: ActiveUserByCalendarToken :one
+SELECT id FROM users WHERE calendar_token = ? AND is_active = 1
+`
+
+func (q *Queries) ActiveUserByCalendarToken(ctx context.Context, calendarToken sql.NullString) (int64, error) {
+	row := q.db.QueryRowContext(ctx, activeUserByCalendarToken, calendarToken)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const activeUserByHubID = `-- name: ActiveUserByHubID :one
-SELECT id, name, is_admin, email, wants_reminders, hub_id, is_active, email_from_hub, theme, created_at, last_reminder_sent_at FROM users WHERE hub_id = ? AND is_active = 1
+SELECT id, name, is_admin, email, wants_reminders, hub_id, is_active, email_from_hub, theme, created_at, last_reminder_sent_at, calendar_token FROM users WHERE hub_id = ? AND is_active = 1
 `
 
 func (q *Queries) ActiveUserByHubID(ctx context.Context, hubID sql.NullInt64) (User, error) {
@@ -31,12 +42,13 @@ func (q *Queries) ActiveUserByHubID(ctx context.Context, hubID sql.NullInt64) (U
 		&i.Theme,
 		&i.CreatedAt,
 		&i.LastReminderSentAt,
+		&i.CalendarToken,
 	)
 	return i, err
 }
 
 const activeUsers = `-- name: ActiveUsers :many
-SELECT id, name, is_admin, email, wants_reminders, hub_id, is_active, email_from_hub, theme, created_at, last_reminder_sent_at FROM users WHERE is_active = 1 ORDER BY name
+SELECT id, name, is_admin, email, wants_reminders, hub_id, is_active, email_from_hub, theme, created_at, last_reminder_sent_at, calendar_token FROM users WHERE is_active = 1 ORDER BY name
 `
 
 func (q *Queries) ActiveUsers(ctx context.Context) ([]User, error) {
@@ -60,6 +72,7 @@ func (q *Queries) ActiveUsers(ctx context.Context) ([]User, error) {
 			&i.Theme,
 			&i.CreatedAt,
 			&i.LastReminderSentAt,
+			&i.CalendarToken,
 		); err != nil {
 			return nil, err
 		}
@@ -75,7 +88,7 @@ func (q *Queries) ActiveUsers(ctx context.Context) ([]User, error) {
 }
 
 const allUsers = `-- name: AllUsers :many
-SELECT id, name, is_admin, email, wants_reminders, hub_id, is_active, email_from_hub, theme, created_at, last_reminder_sent_at FROM users ORDER BY id
+SELECT id, name, is_admin, email, wants_reminders, hub_id, is_active, email_from_hub, theme, created_at, last_reminder_sent_at, calendar_token FROM users ORDER BY id
 `
 
 func (q *Queries) AllUsers(ctx context.Context) ([]User, error) {
@@ -99,6 +112,7 @@ func (q *Queries) AllUsers(ctx context.Context) ([]User, error) {
 			&i.Theme,
 			&i.CreatedAt,
 			&i.LastReminderSentAt,
+			&i.CalendarToken,
 		); err != nil {
 			return nil, err
 		}
@@ -160,7 +174,7 @@ func (q *Queries) InsertUser(ctx context.Context, arg InsertUserParams) error {
 }
 
 const removedUsers = `-- name: RemovedUsers :many
-SELECT id, name, is_admin, email, wants_reminders, hub_id, is_active, email_from_hub, theme, created_at, last_reminder_sent_at FROM users WHERE is_active = 0 ORDER BY name
+SELECT id, name, is_admin, email, wants_reminders, hub_id, is_active, email_from_hub, theme, created_at, last_reminder_sent_at, calendar_token FROM users WHERE is_active = 0 ORDER BY name
 `
 
 func (q *Queries) RemovedUsers(ctx context.Context) ([]User, error) {
@@ -184,6 +198,7 @@ func (q *Queries) RemovedUsers(ctx context.Context) ([]User, error) {
 			&i.Theme,
 			&i.CreatedAt,
 			&i.LastReminderSentAt,
+			&i.CalendarToken,
 		); err != nil {
 			return nil, err
 		}
@@ -196,6 +211,20 @@ func (q *Queries) RemovedUsers(ctx context.Context) ([]User, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const setCalendarToken = `-- name: SetCalendarToken :exec
+UPDATE users SET calendar_token = ? WHERE id = ?
+`
+
+type SetCalendarTokenParams struct {
+	CalendarToken sql.NullString
+	ID            int64
+}
+
+func (q *Queries) SetCalendarToken(ctx context.Context, arg SetCalendarTokenParams) error {
+	_, err := q.db.ExecContext(ctx, setCalendarToken, arg.CalendarToken, arg.ID)
+	return err
 }
 
 const setUserName = `-- name: SetUserName :exec
@@ -257,7 +286,7 @@ func (q *Queries) UpdateUserFromHub(ctx context.Context, arg UpdateUserFromHubPa
 
 const userByID = `-- name: UserByID :one
 
-SELECT id, name, is_admin, email, wants_reminders, hub_id, is_active, email_from_hub, theme, created_at, last_reminder_sent_at FROM users WHERE id = ?
+SELECT id, name, is_admin, email, wants_reminders, hub_id, is_active, email_from_hub, theme, created_at, last_reminder_sent_at, calendar_token FROM users WHERE id = ?
 `
 
 // The people (users): hub_people.py's writes, and what auth.py and users_api.py read.
@@ -276,6 +305,7 @@ func (q *Queries) UserByID(ctx context.Context, id int64) (User, error) {
 		&i.Theme,
 		&i.CreatedAt,
 		&i.LastReminderSentAt,
+		&i.CalendarToken,
 	)
 	return i, err
 }

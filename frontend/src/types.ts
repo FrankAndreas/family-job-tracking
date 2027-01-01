@@ -16,6 +16,14 @@ export interface User {
     theme: string;
 }
 
+// The person's secret link for calendar apps
+export interface CalendarLink {
+    // Without the app's address; null: none
+    path: string | null;
+    // Asked from outside, through Cloudflare: that address works everywhere, the one at home only there
+    outside: boolean;
+}
+
 export interface Attachment {
     id: number;
     filename: string;

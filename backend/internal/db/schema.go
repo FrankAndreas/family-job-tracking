@@ -14,6 +14,7 @@ import (
 var added = []struct{ table, column, kind string }{
 	{"applications", "snoozed_until", "DATE"},
 	{"users", "last_reminder_sent_at", "DATETIME"},
+	{"users", "calendar_token", "VARCHAR(43)"},
 }
 
 // addColumns gives the database the added columns it lacks.
