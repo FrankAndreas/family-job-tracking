@@ -132,7 +132,7 @@ func TestFreshSchemaMatchesPython(t *testing.T) {
 			want[i] = strings.Replace(s, "created_by INTEGER,", "created_by INTEGER,\n\tsnoozed_until DATE,", 1)
 		}
 		if strings.HasPrefix(s, "CREATE TABLE users ") {
-			want[i] = strings.Replace(s, "created_at DATETIME NOT NULL,", "created_at DATETIME NOT NULL,\n\tlast_reminder_sent_at DATETIME,", 1)
+			want[i] = strings.Replace(s, "created_at DATETIME NOT NULL,", "created_at DATETIME NOT NULL,\n\tlast_reminder_sent_at DATETIME,\n\tcalendar_token VARCHAR(43),", 1)
 		}
 	}
 	if got := statements(t, conn); !slices.Equal(got, want) {
@@ -183,6 +183,9 @@ func TestSetupAddsTheAddedColumns(t *testing.T) {
 		}
 		if n := count(t, conn, "pragma_table_info('users') WHERE name = 'last_reminder_sent_at'"); n != 1 {
 			t.Errorf("%d columns for the last reminder", n)
+		}
+		if n := count(t, conn, "pragma_table_info('users') WHERE name = 'calendar_token'"); n != 1 {
+			t.Errorf("%d columns for the calendar's link", n)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import type {
     AppSettings,
     ApplicationDetail,
     ApplicationSummary,
+    CalendarLink,
     Dashboard,
     DossierPreview,
     InboxItem,
@@ -166,8 +167,11 @@ const DOSSIER: DossierPreview = { parts: [{ id: 41, title: 'Lebenslauf', categor
 
 const SETTINGS: AppSettings = { followup_days: 14, reminder_time: '18:00', inbound_address: 'bewerbungen@example.org' };
 
+const CALENDAR: CalendarLink = { path: '/api/calendar/abc.ics', outside: false };
+
 const ANSWERS: Record<string, unknown> = {
     '/api/me': LENA,
+    '/api/me/calendar': CALENDAR,
     '/api/hub': { login_url: 'https://home.local.example.org', logout_url: 'https://home.local.example.org/logout' },
     '/api/dashboard': DASHBOARD,
     '/api/integrations': INTEGRATIONS,

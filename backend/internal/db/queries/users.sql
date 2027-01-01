@@ -34,3 +34,9 @@ UPDATE users SET email = ?, wants_reminders = ? WHERE id = ?;
 
 -- name: DeleteUser :exec
 DELETE FROM users WHERE id = ?;
+
+-- name: ActiveUserByCalendarToken :one
+SELECT id FROM users WHERE calendar_token = ? AND is_active = 1;
+
+-- name: SetCalendarToken :exec
+UPDATE users SET calendar_token = ? WHERE id = ?;

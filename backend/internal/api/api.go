@@ -133,6 +133,7 @@ func build(deps Deps) (*server, *http.ServeMux) {
 	s.inboxRoutes()
 	s.emailRoutes()
 	s.documentRoutes()
+	s.calendarRoutes(mux)
 	allowUnknownProperties(s.api.OpenAPI().Components.Schemas)
 
 	// Registered beside Huma, which would add the document in other versions and formats, too

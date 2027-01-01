@@ -17,6 +17,7 @@ e-mails and their attachments. Built for a family: the applicant and a parent bo
 - **Unterlagen:** school reports, certificates and tests, CV and cover letter in one place, by
   category; one click builds the application dossier as a single PDF in the usual order (photos
   from the phone become A4 pages).
+- **Calendar feed:** each person can subscribe to the interviews and trial days on their phone, by a secret link.
 - **Daily reminder** by e-mail (via Resend) when a follow-up is due, a suggestion is new or its
   deadline is near.
 

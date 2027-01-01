@@ -126,4 +126,5 @@ type User struct {
 	Theme              sql.NullString
 	CreatedAt          stored.Time
 	LastReminderSentAt stored.NullTime
+	CalendarToken      sql.NullString
 }
